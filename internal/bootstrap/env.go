@@ -115,6 +115,12 @@ func ComputeEnv(cfg *Config) (Env, error) {
 	env["MINIO_ACCESS_KEY_B64"] = b64(minioAK)
 	env["MINIO_SECRET_KEY_B64"] = b64(minioSK)
 	env["CLIENT_DISCOVERY_TOKEN_B64"] = b64(clientDiscoveryToken)
+	// guardiand ships its UI/API audit trail to ClickHouse audit.events (the
+	// same table doctor's /v1/audit/status and the audit anchor read). Share
+	// the partition's ClickHouse password with it; empty means the clickhouse
+	// partition has not been provisioned yet and audit inserts will fail until
+	// the secret is populated.
+	env["CLICKHOUSE_PASSWORD_B64"] = b64(readClickHousePassword())
 
 	// --- Namespaces ---
 	env["STORAGE_NAMESPACE"] = cfg.Storage.Namespace
@@ -269,10 +275,16 @@ func ComputeEnv(cfg *Config) (Env, error) {
 	env["MONOFS_ACCESS_POLICY_TOKEN"] = envOrDefault("MONOFS_ACCESS_POLICY_TOKEN", monofsToken)
 	env["MONOFS_ACCESS_SERVE_TOKEN"] = envOrDefault("MONOFS_ACCESS_SERVE_TOKEN", monofsToken)
 	env["MONOFS_ACCESS_ENFORCE"] = envOrDefault("MONOFS_ACCESS_ENFORCE", "false")
-	env["GUARDIAN_ACCESS_POLICY_PATH"] = envOrDefault("GUARDIAN_ACCESS_POLICY_PATH", "")
+	env["GUARDIAN_ACCESS_POLICY_PATH"] = envOrDefault("GUARDIAN_ACCESS_POLICY_PATH", defaultAccessPolicyPath())
 	env["GUARDIAN_ACCESS_POLICY_TOKEN"] = envOrDefault("GUARDIAN_ACCESS_POLICY_TOKEN", monofsToken)
 	env["GUARDIAN_ACCESS_ENFORCE"] = envOrDefault("GUARDIAN_ACCESS_ENFORCE", "false")
 	env["GUARDIAN_ACCESS_INTERVAL"] = envOrDefault("GUARDIAN_ACCESS_INTERVAL", "30s")
+	if env["GUARDIAN_ACCESS_POLICY_PATH"] == "" {
+		fmt.Fprintf(os.Stderr, "  WARNING: GUARDIAN_ACCESS_POLICY_PATH is empty; the Guardian access policy\n"+
+			"           endpoint stays disabled and policy consumers (doctor, monofs routers)\n"+
+			"           fail closed. Export it (for example /.access/envs/dev.yaml) or add\n"+
+			"           access/envs/dev.yaml to the repository.\n")
+	}
 
 	// --- SSO warning ---
 	if env["MONOFS_OIDC_ISSUER"] == "" {
@@ -891,6 +903,37 @@ func sharedSecretsDir() string {
 		return filepath.Join(root, "partitions", "shared", "secrets")
 	}
 	return filepath.Join(root, "stratatools", "partitions", "shared", "secrets")
+}
+
+// readClickHousePassword returns the shared ClickHouse password written by the
+// clickhouse/shared partition release. An explicit CLICKHOUSE_PASSWORD wins.
+func readClickHousePassword() string {
+	if v := strings.TrimSpace(os.Getenv("CLICKHOUSE_PASSWORD")); v != "" {
+		return v
+	}
+	data, err := os.ReadFile(filepath.Join(sharedSecretsDir(), "clickhouse-password"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// defaultAccessPolicyPath enables the repo-managed ACL when the local access
+// overlay exists. start.sh exports this for dev init; defaulting it here keeps
+// a bare `guardianctl dev deploy` from silently disabling the policy, which
+// makes doctor and the MonoFS routers fail closed.
+func defaultAccessPolicyPath() string {
+	root := findRoot()
+	candidates := []string{
+		filepath.Join(root, "access", "envs", "dev.yaml"),
+		filepath.Join(filepath.Dir(root), "access", "envs", "dev.yaml"),
+	}
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err == nil {
+			return "/.access/envs/dev.yaml"
+		}
+	}
+	return ""
 }
 
 func WriteSharedPartitionSecrets(key, token string) error {
