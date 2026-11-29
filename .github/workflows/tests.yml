@@ -54,11 +54,6 @@ jobs:
       - name: Build UI
         working-directory: guardian
         run: npm ci && npm run build:ui
-      - name: Vulnerability scan
-        uses: golang/govulncheck-action@v1
-        with:
-          repo-checkout: false
-          work-dir: guardian
 
   forge:
     strategy:
@@ -94,3 +89,31 @@ jobs:
         working-directory: guardian
         shell: bash
         run: go build ./cmd/forge
+
+  vulnerability:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: guardian
+      - uses: actions/checkout@v7
+        with:
+          repository: radryc/kvs
+          path: kvs
+      - uses: actions/checkout@v7
+        with:
+          repository: radryc/monofs
+          path: monofs
+      - uses: actions/checkout@v7
+        with:
+          repository: radryc/cfg
+          path: cfg
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: guardian/go.mod
+          cache-dependency-path: guardian/go.sum
+      - name: Vulnerability scan
+        uses: golang/govulncheck-action@v1
+        with:
+          repo-checkout: false
+          work-dir: guardian
