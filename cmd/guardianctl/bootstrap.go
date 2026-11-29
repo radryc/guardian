@@ -95,6 +95,7 @@ func devDeployCommand() *command.Command {
 		Description: "Deploy dev templates into Kubernetes (storage + guardian)",
 		Flags:       flags,
 		Run: func(ctx context.Context, args []string) error {
+			loadPersistedAuthEnv()
 			cfg, err := loadBootstrapConfig(*configPath)
 			if err != nil {
 				return err
@@ -174,6 +175,7 @@ func devInitCommand() *command.Command {
 		Description: "Full dev init: build images via partition intents -> load into kind -> deploy storage -> push/stamp -> deploy guardian",
 		Flags:       flags,
 		Run: func(ctx context.Context, args []string) error {
+			loadPersistedAuthEnv()
 			cfg, err := loadBootstrapConfig(*configPath)
 			if err != nil {
 				return err
@@ -1404,4 +1406,37 @@ func findBootstrapDir() string {
 		}
 	}
 	return ""
+}
+
+// loadPersistedAuthEnv restores the OIDC and access-policy settings that
+// start.sh persists to ~/.strata/auth-env. Without it a bare `dev deploy`
+// renders an empty MONOFS_OIDC_ISSUER and GUARDIAN_ACCESS_POLICY_PATH, which
+// disables the Guardian access-policy endpoint and makes policy consumers
+// (doctor, MonoFS routers) fail closed. Existing environment variables win.
+func loadPersistedAuthEnv() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".strata", "auth-env"))
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = strings.Trim(strings.TrimSpace(value), `"'`)
+		if key == "" || os.Getenv(key) != "" {
+			continue
+		}
+		_ = os.Setenv(key, value)
+	}
 }

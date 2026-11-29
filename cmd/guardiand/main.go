@@ -521,6 +521,9 @@ func main() {
 			}
 		}
 		uiAuthenticator := coreauthz.NewAuthenticator(uiVerifier, nil, false)
+		// Keep an existing browser session working even if the login flow is
+		// not mounted (for example when only token auth is available).
+		uiAuthenticator.SessionCookie = coreauthz.DefaultSessionCookieName
 		authenticatedUI := uiAuthenticator.HTTPMiddleware(uiServer)
 		var uiHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Doctor and the CLIs read the compiled display bundle with a
@@ -572,6 +575,25 @@ func main() {
 					log.Printf("guardian ui: browser login enabled (redirect=%s, require_login=%v)",
 						redirectURL, requireUIAuth)
 				}
+				// Endpoint discovery is lazy so the routes above work even when
+				// the IdP was still starting at boot. Pre-warm it in the
+				// background and keep retrying until it succeeds.
+				go func() {
+					const retryInterval = 15 * time.Second
+					for {
+						err := wa.WarmEndpoints(ctx)
+						if err == nil {
+							log.Printf("guardian ui: OIDC discovery ready")
+							return
+						}
+						log.Printf("guardian ui: OIDC discovery retry in %s: %v", retryInterval, err)
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(retryInterval):
+						}
+					}
+				}()
 			}
 		}
 		httpServer := &http.Server{
