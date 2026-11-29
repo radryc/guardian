@@ -951,6 +951,27 @@ func WriteSharedPartitionSecrets(key, token string) error {
 			return fmt.Errorf("write shared guardian-token: %w", err)
 		}
 	}
+
+	// The Doctor L2 prefetch cache runs on Guardian-managed Valkey. Keep the
+	// password in the shared secret bundle so `release run --partition shared`
+	// publishes it automatically and the Doctor intent can resolve it.
+	valkeyPath := filepath.Join(dir, "valkey-password")
+	valkey := strings.TrimSpace(os.Getenv("VALKEY_PASSWORD"))
+	if valkey == "" {
+		if data, err := os.ReadFile(valkeyPath); err == nil {
+			valkey = strings.TrimSpace(string(data))
+		}
+	}
+	if valkey == "" {
+		generated, err := generateToken(24)
+		if err != nil {
+			return fmt.Errorf("generate shared valkey-password: %w", err)
+		}
+		valkey = generated
+	}
+	if err := os.WriteFile(valkeyPath, []byte(valkey+"\n"), 0600); err != nil {
+		return fmt.Errorf("write shared valkey-password: %w", err)
+	}
 	return nil
 }
 
