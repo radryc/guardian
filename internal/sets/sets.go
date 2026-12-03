@@ -514,18 +514,16 @@ func (s *Set) Normalize() {
 	s.ParentID = strings.TrimSpace(s.ParentID)
 	s.Partitions = normalizeList(s.Partitions)
 	s.ExcludedPartitions = pruneExcluded(s.ExcludedPartitions, s.Partitions)
-	if s.Labels == nil {
-		s.Labels = map[string]string{}
-	}
+	labels := make(map[string]string, len(s.Labels))
 	for key, value := range s.Labels {
 		key = strings.TrimSpace(key)
 		value = strings.TrimSpace(value)
 		if key == "" || value == "" {
-			delete(s.Labels, key)
 			continue
 		}
-		s.Labels[key] = value
+		labels[key] = value
 	}
+	s.Labels = labels
 }
 
 func normalizeList(values []string) []string {
