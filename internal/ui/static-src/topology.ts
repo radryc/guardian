@@ -142,7 +142,7 @@ function nStatusFill(node: any): string {
   return STATUS_FILL[node.health ?? node.status ?? "neutral"] ?? STATUS_FILL.neutral;
 }
 
-// ── Hierarchical layout (port of app.ts computeTopologyPositions) ──
+// ── Hierarchical layout ───────────────────────────────
 interface TopologyGroup {
   id: string;
   label: string;
@@ -152,114 +152,212 @@ interface TopologyGroup {
   height: number;
 }
 
+interface LayoutMeasure {
+  width: number;
+  height: number;
+}
+
+// Vertical gap between sibling subtrees.
+const V_GAP = 26;
+// Horizontal offset from a card to the column of its contained children.
+const CHILD_OFFSET = 300;
+// Vertical gap between intents that share a DAG level.
+const INTENT_GAP = 40;
+// Small vertical stagger between DAG levels. Columns never share an x range, so
+// levels are free to overlap vertically; the stagger only makes the left-to-
+// right flow easier to follow.
+const LEVEL_STEP = 50;
+// Horizontal gap after a level's asset column before the next intent column.
+const COLUMN_GAP = 110;
+// Left edge of the first intent column (partition sits to its left).
+const INTENT_X = 320;
+
 function computePositions(
   nodes: any[],
+  edges: any[],
   savedPositions: Record<string, { x: number; y: number }>
 ): { positions: Record<string, { x: number; y: number }>; groups: TopologyGroup[] } {
   const partition = nodes.find((n) => n.kind === "partition");
-  const intents   = nodes
-    .filter((n) => n.kind === "intent")
-    .sort((a, b) => (Number(a.level) - Number(b.level)) || a.label.localeCompare(b.label));
-  const assets    = nodes
-    .filter((n) => n.kind === "asset")
-    .sort((a, b) =>
-      (a.parentID ?? "").localeCompare(b.parentID ?? "") ||
-      (Number(a.level) - Number(b.level)) ||
-      a.label.localeCompare(b.label)
-    );
+  const intents   = nodes.filter((n) => n.kind === "intent");
+  const assets    = nodes.filter((n) => n.kind === "asset");
+  const nodeByID  = new Map<string, any>(nodes.map((node) => [node.id, node]));
 
   const positions: Record<string, { x: number; y: number }> = {};
   const groups: TopologyGroup[] = [];
-  const assetByID = new Map<string, any>(assets.map((asset) => [asset.id, asset]));
+
+  // Build the containment tree. Parent links that point at nodes hidden from
+  // view (for example infrastructure assets) fall back to the owning intent so
+  // no asset is ever dropped from the layout.
   const childrenByParent = new Map<string, any[]>();
+  const attach = (parentID: string, node: any) => {
+    if (!childrenByParent.has(parentID)) childrenByParent.set(parentID, []);
+    childrenByParent.get(parentID)!.push(node);
+  };
   for (const asset of assets) {
-    const parent = asset.parentID || "";
-    if (!childrenByParent.has(parent)) childrenByParent.set(parent, []);
-    childrenByParent.get(parent)!.push(asset);
+    let parentID = String(asset.parentID ?? "");
+    if (!nodeByID.has(parentID) || parentID === asset.id) {
+      parentID = `intent:${asset.intent}`;
+    }
+    if (!nodeByID.has(parentID)) parentID = partition?.id ?? "";
+    attach(parentID, asset);
   }
 
-  // Group intents by DAG level
-  const intentsByLevel = new Map<number, any[]>();
-  intents.forEach((intent) => {
-    const level = Number(intent.level ?? 1);
-    if (!intentsByLevel.has(level)) intentsByLevel.set(level, []);
-    intentsByLevel.get(level)!.push(intent);
-  });
+  // Measure each asset subtree bottom-up. A subtree occupies its own card plus
+  // a column of children to the right; the height is the taller of the card and
+  // the stacked children. This is what makes sibling intents unable to overlap:
+  // every top-level band reserves its full descendant height.
+  const measures = new Map<string, LayoutMeasure>();
+  const measuring = new Set<string>();
+  function measureAsset(node: any): LayoutMeasure {
+    const cached = measures.get(node.id);
+    if (cached) return cached;
+    if (measuring.has(node.id)) return { width: nw(node), height: nh(node) };
+    measuring.add(node.id);
+    const children = childrenByParent.get(node.id) ?? [];
+    let width = nw(node);
+    let height = nh(node);
+    if (children.length > 0) {
+      let stackHeight = 0;
+      let childWidth = 0;
+      children.forEach((child, index) => {
+        const m = measureAsset(child);
+        stackHeight += m.height + (index > 0 ? V_GAP : 0);
+        childWidth = Math.max(childWidth, m.width);
+      });
+      width = CHILD_OFFSET + childWidth;
+      height = Math.max(nh(node), stackHeight);
+    }
+    measuring.delete(node.id);
+    const result = { width, height };
+    measures.set(node.id, result);
+    return result;
+  }
+  for (const asset of assets) measureAsset(asset);
 
-  // Place intents
-  let cursorY = 70;
-  [...intentsByLevel.keys()].sort((a, b) => a - b).forEach((level) => {
-    const group = intentsByLevel.get(level)!;
-    group.forEach((intent) => {
-      positions[intent.id] = { x: 260 + (level - 1) * 320, y: cursorY };
-      cursorY += 154;
+  // Each DAG level gets an intent column and an asset column. Asset columns are
+  // measured first so the next intent column always starts beyond the widest
+  // subtree, which is what previously caused intents (x=580) to sit on top of
+  // level-1 assets (x=560).
+  const levels = [...new Set(intents.map((intent) => Number(intent.level ?? 1)))]
+    .sort((a, b) => a - b);
+  interface LevelItem {
+    intent: any;
+    children: any[];
+    height: number;
+  }
+  interface LevelLayout {
+    intentX: number;
+    assetX: number;
+    items: LevelItem[];
+  }
+  const levelLayouts = new Map<number, LevelLayout>();
+  let columnX = INTENT_X;
+  for (const level of levels) {
+    const levelIntents = intents.filter((intent) => Number(intent.level ?? 1) === level);
+    const intentX = columnX;
+    const assetX = intentX + CHILD_OFFSET;
+    let widestAsset = 0;
+    const items: LevelItem[] = levelIntents.map((intent) => {
+      const children = childrenByParent.get(intent.id) ?? [];
+      let stackHeight = 0;
+      let stackWidth = 0;
+      children.forEach((child, index) => {
+        const m = measureAsset(child);
+        stackHeight += m.height + (index > 0 ? V_GAP : 0);
+        stackWidth = Math.max(stackWidth, m.width);
+      });
+      widestAsset = Math.max(widestAsset, stackWidth);
+      return { intent, children, height: Math.max(nh(intent), stackHeight) };
     });
-    cursorY += 24;
+    levelLayouts.set(level, { intentX, assetX, items });
+    columnX = assetX + widestAsset + COLUMN_GAP;
+  }
+
+  // Prefer ordering intents within a level by the average vertical position of
+  // the intents that join into them. This keeps join edges short and reduces
+  // crossings without affecting the no-overlap guarantee.
+  const predecessors = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (edge.kind !== "join" || !nodeByID.has(edge.from)) continue;
+    if (!predecessors.has(edge.to)) predecessors.set(edge.to, []);
+    predecessors.get(edge.to)!.push(edge.from);
+  }
+
+  const placed = new Set<string>();
+  function placeAsset(node: any, x: number, y: number): void {
+    if (placed.has(node.id)) return;
+    placed.add(node.id);
+    positions[node.id] = { x, y };
+    const children = childrenByParent.get(node.id) ?? [];
+    let childY = y;
+    for (const child of children) {
+      const m = measureAsset(child);
+      placeAsset(child, x + CHILD_OFFSET, childY);
+      childY += m.height + V_GAP;
+    }
+    if (children.length > 0) {
+      const m = measureAsset(node);
+      const groupType = String(node.meta?.resourceType ?? node.meta?.cfnType ?? "");
+      groups.push({
+        id: node.id,
+        label: groupType
+          ? groupType.replace(/^AWS::/, "").replace(/::/g, " ")
+          : node.label,
+        x: x - 14,
+        y: y - 30,
+        width: m.width + 28,
+        height: m.height + 44,
+      });
+    }
+  }
+
+  levels.forEach((level, levelIndex) => {
+    const layout = levelLayouts.get(level)!;
+    const ordered = layout.items.slice().sort((a, b) => {
+      const score = (item: LevelItem): number => {
+        const preds = predecessors.get(item.intent.id) ?? [];
+        const ys = preds
+          .map((id) => positions[id]?.y)
+          .filter((y): y is number => typeof y === "number");
+        return ys.length ? ys.reduce((sum, y) => sum + y, 0) / ys.length : Number.MAX_SAFE_INTEGER;
+      };
+      return (score(a) - score(b)) || a.intent.label.localeCompare(b.intent.label);
+    });
+
+    let y = 70 + levelIndex * LEVEL_STEP;
+    for (const item of ordered) {
+      positions[item.intent.id] = { x: layout.intentX, y };
+      let childY = y;
+      for (const child of item.children) {
+        const m = measureAsset(child);
+        placeAsset(child, layout.assetX, childY);
+        childY += m.height + V_GAP;
+      }
+      y += item.height + INTENT_GAP;
+    }
   });
 
-  // Partition centered vertically on the intent column
+  // Assets with no resolvable intent (for example a partition-scoped asset)
+  // still need a column of their own.
+  let orphanY = 70;
+  for (const asset of assets) {
+    if (placed.has(asset.id)) continue;
+    const m = measureAsset(asset);
+    placeAsset(asset, columnX, orphanY);
+    orphanY += m.height + V_GAP;
+  }
+
+  // Partition centered vertically on the intent column.
   if (partition) {
-    const ips = intents.map((i) => positions[i.id]).filter(Boolean);
-    const minY = ips.length ? Math.min(...ips.map((p) => p.y)) : 90;
-    const maxY = ips.length ? Math.max(...ips.map((p) => p.y)) : 90;
+    const ys = intents
+      .map((intent) => positions[intent.id]?.y)
+      .filter((y): y is number => typeof y === "number");
+    const minY = ys.length ? Math.min(...ys) : 70;
+    const maxY = ys.length ? Math.max(...ys) : 70;
     positions[partition.id] = { x: 40, y: Math.round((minY + maxY) / 2) };
   }
 
-  // Recursively place an asset and its contained assets. Children sit inside a
-  // group box to the right of their parent, so ECS Service/Task and similar
-  // containment is visible rather than flattened.
-  function layoutSubtree(node: any, x: number, y: number): { right: number; bottom: number } {
-    positions[node.id] = { x, y };
-    const children = childrenByParent.get(node.id) ?? [];
-    if (children.length === 0) {
-      return { right: x + nw(node), bottom: y + nh(node) };
-    }
-    let childY = y;
-    let right = x + nw(node);
-    for (const child of children) {
-      const sub = layoutSubtree(child, x + 280, childY);
-      right = Math.max(right, sub.right);
-      childY = sub.bottom + 24;
-    }
-    const groupX = x - 14;
-    const groupY = y - 30;
-    const groupWidth = right - groupX + 14;
-    const groupHeight = childY - groupY - 24 + 14;
-    const groupType = String(node.meta?.resourceType ?? node.meta?.cfnType ?? "");
-    groups.push({
-      id: node.id,
-      label: groupType
-        ? groupType.replace(/^AWS::/, "").replace(/::/g, " ")
-        : node.label,
-      x: groupX,
-      y: groupY,
-      width: groupWidth,
-      height: groupHeight,
-    });
-    return { right: right + 14, bottom: childY - 24 + 14 };
-  }
-
-  intents.forEach((intent) => {
-    const parentPos = positions[intent.id];
-    if (!parentPos) return;
-    const topLevel = (childrenByParent.get(intent.id) ?? [])
-      .filter((asset) => !assetByID.has(asset.parentID) || asset.parentID === intent.id);
-    let y = parentPos.y;
-    for (const asset of topLevel) {
-      const sub = layoutSubtree(asset, parentPos.x + 300, y);
-      y = sub.bottom + 30;
-    }
-  });
-
-  // Orphans: assets whose parent is missing still need a position.
-  let orphanY = 70;
-  for (const asset of assets) {
-    if (positions[asset.id]) continue;
-    const sub = layoutSubtree(asset, 900, orphanY);
-    orphanY = sub.bottom + 30;
-  }
-
-  // Shift up so no node or group is above y=40
+  // Shift up so no node or group is above y=40.
   const minY = Math.min(
     ...Object.values(positions).map((p) => p.y),
     ...groups.map((group) => group.y),
@@ -271,7 +369,7 @@ function computePositions(
     groups.forEach((group) => { group.y += shift; });
   }
 
-  // Apply user-dragged overrides
+  // Apply user-dragged overrides.
   Object.entries(savedPositions).forEach(([id, pos]) => {
     if (positions[id]) positions[id] = { x: pos.x, y: pos.y };
   });
@@ -330,12 +428,21 @@ export function renderTopology(opts: TopologyOptions): void {
   }
   edges = edges.filter((edge: any) => (filters as any)[edge.kind] !== false);
   const nodeMap       = new Map<string, any>(nodes.map((n) => [n.id, n]));
-  const { positions, groups } = computePositions(nodes, savedPositions);
+  const { positions, groups } = computePositions(nodes, edges, savedPositions);
   const selectedNode  = nodeMap.get(selectedNodeId) ?? nodes.find((n) => n.kind === "intent") ?? nodes[0];
 
-  const maxX  = Math.max(...Object.values(positions).map((p) => p.x + 260), 400);
-  const maxY  = Math.max(...Object.values(positions).map((p) => p.y + 100), 260);
-  const width = maxX + 40, height = maxY + 40;
+  let maxX = 400, maxY = 260;
+  nodes.forEach((node) => {
+    const pos = positions[node.id];
+    if (!pos) return;
+    maxX = Math.max(maxX, pos.x + nw(node));
+    maxY = Math.max(maxY, pos.y + nh(node));
+  });
+  groups.forEach((group) => {
+    maxX = Math.max(maxX, group.x + group.width);
+    maxY = Math.max(maxY, group.y + group.height);
+  });
+  const width = maxX + 60, height = maxY + 60;
 
   const parts: string[] = [
     `<div class="topology-svg-frame">`,
@@ -356,11 +463,14 @@ export function renderTopology(opts: TopologyOptions): void {
       `);
     });
 
-  // Edges first (underneath nodes)
+  // Edges first (underneath nodes). Keep only the edges that actually get a
+  // path so live redraw indexes stay aligned with the rendered DOM.
+  const drawnEdges: any[] = [];
   edges.forEach((edge) => {
     const from = positions[edge.from], to = positions[edge.to];
     const fn = nodeMap.get(edge.from), tn = nodeMap.get(edge.to);
     if (!from || !to || !fn || !tn) return;
+    drawnEdges.push(edge);
     parts.push(`<path class="topology-edge ${escapeAttr(edge.kind)}" d="${edgePath(from, to, fn, tn)}" />`);
     if (edge.label) {
       const sx = from.x + nw(fn), sy = from.y + nh(fn) / 2;
@@ -431,7 +541,7 @@ export function renderTopology(opts: TopologyOptions): void {
       positions[nodeId] = { x: nx, y: ny };
       group.setAttribute("transform", `translate(${nx},${ny})`);
       group.classList.add("dragging");
-      updateEdgePaths(svgEl, positions, edges, nodeMap);
+      updateEdgePaths(svgEl, positions, drawnEdges, nodeMap);
       onDragNode(nodeId, { ...positions });
       e.stopPropagation();
     });
