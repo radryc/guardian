@@ -22,6 +22,7 @@ func releaseCommand(printer *output.Printer) *command.Command {
 	build := flags.Bool("build", false, "build and push images before releasing (runs image release)")
 	bump := flags.Bool("bump", false, "bump asset versions before releasing")
 	includeSecrets := flags.Bool("include-secrets", false, "include files under secrets/ when pushing partition bundle")
+	breakGlass := flags.Bool("break-glass", false, "allow a direct write to a repo-managed partition (audited)")
 	waitFlag := flags.Bool("wait", false, "wait for partition convergence")
 	reconcile := flags.Bool("reconcile", false, "run reconcile after push")
 	dryRun := flags.Bool("dry-run", false, "print commands without executing")
@@ -43,7 +44,7 @@ func releaseCommand(printer *output.Printer) *command.Command {
 			}
 			storeArgs := storeFlags(*monofsRouter)
 			if *allFlag {
-				return releaseAll(ctx, printer, *build, *bump, *includeSecrets, *waitFlag, *reconcile, *dryRun, *registry, storeArgs)
+				return releaseAll(ctx, printer, *build, *bump, *includeSecrets, *breakGlass, *waitFlag, *reconcile, *dryRun, *registry, storeArgs)
 			}
 
 			if *partition == "" && *dirFlag == "" {
@@ -62,12 +63,12 @@ func releaseCommand(printer *output.Printer) *command.Command {
 				return fmt.Errorf("partition directory not found (set ST_ROOT or use --dir)")
 			}
 
-			return releaseOne(ctx, printer, partName, partDir, *build, *bump, *includeSecrets, *waitFlag, *reconcile, *dryRun, *registry, storeArgs)
+			return releaseOne(ctx, printer, partName, partDir, *build, *bump, *includeSecrets, *breakGlass, *waitFlag, *reconcile, *dryRun, *registry, storeArgs)
 		},
 	}
 }
 
-func releaseOne(ctx context.Context, printer *output.Printer, name, dir string, build, bump, includeSecrets, wait, reconcile, dryRun bool, registry string, storeArgs []string) error {
+func releaseOne(ctx context.Context, printer *output.Printer, name, dir string, build, bump, includeSecrets, breakGlass, wait, reconcile, dryRun bool, registry string, storeArgs []string) error {
 	fmt.Fprintf(os.Stderr, "=== releasing partition %s ===\n", name)
 
 	self := selfBinary()
@@ -113,6 +114,9 @@ func releaseOne(ctx context.Context, printer *output.Printer, name, dir string, 
 	if includeSecrets || name == "shared" {
 		pushArgs = append(pushArgs, "--include-secrets")
 	}
+	if breakGlass {
+		pushArgs = append(pushArgs, "--break-glass")
+	}
 	if err := bootstrap.Run(ctx, dryRun, pushArgs[0], pushArgs[1:]...); err != nil {
 		return fmt.Errorf("partition push: %w", err)
 	}
@@ -139,7 +143,7 @@ func releaseOne(ctx context.Context, printer *output.Printer, name, dir string, 
 	return nil
 }
 
-func releaseAll(ctx context.Context, printer *output.Printer, build, bump, includeSecrets, wait, reconcile, dryRun bool, registry string, storeArgs []string) error {
+func releaseAll(ctx context.Context, printer *output.Printer, build, bump, includeSecrets, breakGlass, wait, reconcile, dryRun bool, registry string, storeArgs []string) error {
 	partitions := []string{
 		"shared",
 		"guardian-configs", "opentelemetry", "k8s-top",
@@ -152,7 +156,7 @@ func releaseAll(ctx context.Context, printer *output.Printer, build, bump, inclu
 			fmt.Fprintf(os.Stderr, "skipping %s: partition dir not found\n", name)
 			continue
 		}
-		if err := releaseOne(ctx, printer, name, dir, build, bump, includeSecrets, wait, reconcile, dryRun, registry, storeArgs); err != nil {
+		if err := releaseOne(ctx, printer, name, dir, build, bump, includeSecrets, breakGlass, wait, reconcile, dryRun, registry, storeArgs); err != nil {
 			return fmt.Errorf("partition %s: %w", name, err)
 		}
 		fmt.Fprintln(os.Stderr)

@@ -2475,14 +2475,17 @@ function renderTopologyPanel(): void {
       outputRef: (document.getElementById("showOutputEdges") as HTMLInputElement)?.checked ?? true,
     },
     showInfrastructure: (document.getElementById("showInfrastructure") as HTMLInputElement)?.checked ?? false,
-    onSelectNode: (nodeId: string, positions: Record<string, { x: number; y: number }>) => {
+    onSelectNode: (nodeId: string) => {
       state.topology.selectedNodeId = nodeId;
-      state.topology.nodePositions = positions;
       renderTopologyDetailsPanel();
       renderTopologyPanel(); // re-render for selection highlight
     },
     onDragNode: (nodeId: string, positions: Record<string, { x: number; y: number }>) => {
-      state.topology.nodePositions = positions;
+      // Remember only the card the user actually moved. Freezing the whole
+      // layout here would make later filter changes lay out around stale
+      // positions and reintroduce overlaps.
+      const pos = positions[nodeId];
+      if (pos) state.topology.nodePositions[nodeId] = { x: pos.x, y: pos.y };
     },
   });
   renderTopologyDetailsPanel();
@@ -3306,7 +3309,7 @@ function wireEvents(): void {
     ensureRolloutsLoaded(true).catch(handleError);
     scheduleRolloutsRefresh();
   });
-  ["showContainEdges","showJoinEdges","showAssetEdges","showOutputEdges"].forEach((id) => {
+  ["showContainEdges","showJoinEdges","showAssetEdges","showOutputEdges","showSemanticEdges","showUsesEdges","showInfrastructure"].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", renderTopologyPanel);
   });
   document.getElementById("topologyZoomOut")?.addEventListener("click", () => changeTopologyZoom(-0.1));
