@@ -373,9 +373,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			r.URL.RawQuery = neturl.Values(bundle.TranslateQuery(r.URL.Query())).Encode()
 		}
 	}
-	if profileID := displayRequestedProfile(r); profileID != "" && s.displayProfiles != nil &&
+	if s.displayProfiles != nil &&
 		strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/display-profiles") {
-		s.serveWithDisplay(w, r, profileID)
+		// An explicit header/query wins; otherwise resolve the caller's default.
+		// serveWithDisplay falls back to canonical when no profile resolves.
+		s.serveWithDisplay(w, r, displayRequestedProfile(r))
 		return
 	}
 	s.serveWithAudit(w, r)
