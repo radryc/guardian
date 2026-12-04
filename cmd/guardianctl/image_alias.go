@@ -14,26 +14,33 @@ import (
 // (registry.strata.local:5000/k8s-fuse-device-plugin:50c5160). kind can only
 // load the reference the pod spec uses, so create that alias before loading.
 func aliasBuiltImagesForKind(ctx context.Context, dir string, refs []string, dryRun bool) error {
-	state, err := loadImageState(dir)
-	if err != nil {
-		// The legacy build path does not write image state; nothing to alias.
-		return nil
-	}
-
-	byRepository := make(map[string]string, len(state.Images))
-	for _, entry := range state.Images {
-		if entry.Repository == "" || entry.LocalTag == "" {
-			continue
+	byRepository := map[string]string{}
+	if state, err := loadImageState(dir); err == nil {
+		for _, entry := range state.Images {
+			if entry.Repository == "" || entry.LocalTag == "" {
+				continue
+			}
+			byRepository[entry.Repository] = entry.LocalTag
 		}
-		byRepository[entry.Repository] = entry.LocalTag
 	}
 
 	for _, ref := range refs {
 		if ref == "" || imageExists(ctx, ref, dryRun) {
 			continue
 		}
-		localTag, ok := byRepository[imageRepository(ref)]
+		repository := imageRepository(ref)
+		localTag, ok := byRepository[repository]
 		if !ok {
+			// The legacy build path has no state. Fall back to the bare
+			// repository with the same tag.
+			if tag := imageTag(ref); tag != "" {
+				candidate := repository + ":" + tag
+				if imageExists(ctx, candidate, dryRun) {
+					localTag, ok = candidate, true
+				}
+			}
+		}
+		if !ok || localTag == ref {
 			continue
 		}
 		fmt.Fprintf(os.Stderr, "+ docker tag %s %s\n", localTag, ref)
@@ -52,9 +59,20 @@ func aliasBuiltImagesForKind(ctx context.Context, dir string, refs []string, dry
 
 func imageExists(ctx context.Context, ref string, dryRun bool) bool {
 	if dryRun {
-		return true
+		return false
 	}
 	return dockerExecCommand(ctx, "docker", "image", "inspect", ref).Run() == nil
+}
+
+func imageTag(ref string) string {
+	if strings.Contains(ref, "@") {
+		return ""
+	}
+	slash := strings.LastIndex(ref, "/")
+	if i := strings.LastIndex(ref, ":"); i > slash {
+		return ref[i+1:]
+	}
+	return ""
 }
 
 // imageRepository strips a tag/digest and a registry host from an image
