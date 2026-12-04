@@ -136,14 +136,25 @@ func BuildMonoFSImages(ctx context.Context, cfg *Config, dryRun bool) error {
 		return fmt.Errorf("building monofs logquery: %w", err)
 	}
 
-	// Build LB image
+	// Build LB image. The LB module replaces kvs and monofs with sibling
+	// checkouts, so both must be passed as named BuildKit contexts.
 	lbDir := os.Getenv("LB_REPO_DIR")
 	if lbDir == "" {
 		lbDir = filepath.Join(findRoot(), "..", "lb")
 	}
+	kvsDir := os.Getenv("KVS_REPO_DIR")
+	if kvsDir == "" {
+		kvsDir = filepath.Join(findRoot(), "..", "kvs")
+	}
 	fmt.Fprintf(os.Stderr, "=== building lb (%s) ===\n", img.LB)
 	dockerfile := filepath.Join(lbDir, "Dockerfile")
-	if err := Run(ctx, dryRun, "docker", "build", "-t", img.LB, "-f", dockerfile, lbDir); err != nil {
+	if err := Run(ctx, dryRun, "docker", "build",
+		"-t", img.LB,
+		"-f", dockerfile,
+		"--build-context", "kvs="+kvsDir,
+		"--build-context", "monofs="+monofsDir,
+		lbDir,
+	); err != nil {
 		return fmt.Errorf("building lb: %w", err)
 	}
 

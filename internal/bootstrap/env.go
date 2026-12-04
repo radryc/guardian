@@ -195,6 +195,35 @@ func ComputeEnv(cfg *Config) (Env, error) {
 	env["LB_KIND_NODE_PLACEMENT"] = lbKindNodePlacementYAML(cfg)
 	env["LB_DYNAMIC_PORT_MIN"] = strconv.Itoa(cfg.Storage.External.LBPortMin)
 	env["LB_DYNAMIC_PORT_MAX"] = strconv.Itoa(cfg.Storage.External.LBPortMax)
+	env["LB_DRAIN_STORE"] = envOrDefault("LB_DRAIN_STORE", "kvs")
+	// MonoFS is sharded across node-a..node-e; there is no aggregate
+	// monofs-server Service in this topology. node-a is the bootstrap member
+	// and forwards KVS calls to the current Raft leader.
+	env["LB_KVS_ADDR"] = envOrDefault("LB_KVS_ADDR", fmt.Sprintf("node-a.%s.svc.cluster.local:9000", cfg.Storage.Namespace))
+	env["LB_KVS_TOKEN"] = monofsToken
+	env["LB_KVS_TOKEN_B64"] = b64(monofsToken)
+	// Internal bearer token for the proxy's own registry HTTP sync. In OIDC
+	// mode the public registry token stays unset so the in-cluster endpoints
+	// agent can keep using the gRPC registry without a token.
+	env["LB_INTERNAL_TOKEN"] = monofsToken
+	env["LB_INTERNAL_TOKEN_B64"] = b64(monofsToken)
+	env["LB_DRAIN_PREFIX"] = envOrDefault("LB_DRAIN_PREFIX", "/lb/operator-drains/v1")
+	env["LB_DRAIN_TTL"] = envOrDefault("LB_DRAIN_TTL", "24h")
+	env["LB_CONTROL_GROUPS"] = envOrDefault("LB_CONTROL_GROUPS", "platform-admins,sre,authentik Admins")
+	env["LB_OIDC_ISSUER"] = envOrDefault("LB_OIDC_ISSUER", os.Getenv("MONOFS_OIDC_ISSUER"))
+	env["LB_OIDC_AUDIENCE"] = envOrDefault("LB_OIDC_AUDIENCE", os.Getenv("MONOFS_OIDC_AUDIENCE"))
+	env["LB_OIDC_CLIENT_ID"] = envOrDefault("LB_OIDC_CLIENT_ID", os.Getenv("MONOFS_OIDC_CLIENT_ID"))
+	env["LB_OIDC_CLIENT_SECRET"] = envOrDefault("LB_OIDC_CLIENT_SECRET", os.Getenv("MONOFS_OIDC_CLIENT_SECRET"))
+	env["LB_OIDC_CLIENT_SECRET_B64"] = b64(env["LB_OIDC_CLIENT_SECRET"])
+	env["LB_OIDC_REDIRECT_URL"] = envOrDefault("LB_OIDC_REDIRECT_URL", "http://localhost:18081/auth/callback")
+	env["LB_OIDC_AUTH_URL"] = envOrDefault("LB_OIDC_AUTH_URL", os.Getenv("MONOFS_OIDC_AUTH_URL"))
+	env["LB_OIDC_TOKEN_URL"] = envOrDefault("LB_OIDC_TOKEN_URL", "")
+	env["LB_OIDC_END_SESSION_URL"] = envOrDefault("LB_OIDC_END_SESSION_URL", os.Getenv("MONOFS_OIDC_END_SESSION_URL"))
+	if env["LB_OIDC_ISSUER"] != "" {
+		env["LB_AUTH_REQUIRE"] = envOrDefault("LB_AUTH_REQUIRE", "true")
+	} else {
+		env["LB_AUTH_REQUIRE"] = envOrDefault("LB_AUTH_REQUIRE", "false")
+	}
 
 	// --- MonoFS registry ---
 	env["MONOFS_REGISTRY_ROUTER_ADDR"] = fmt.Sprintf("monofs-external.%s.svc.cluster.local:9090", cfg.LB.Namespace)
