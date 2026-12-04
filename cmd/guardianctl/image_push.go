@@ -75,6 +75,23 @@ func pushImages(ctx context.Context, dir, registry string, dryRun, libraryMirror
 		fmt.Fprintf(os.Stderr, "  pushed %s\n", imageRef)
 		fmt.Fprintln(os.Stdout, imageRef)
 
+		// Partition intents that pin an image by name (for example the
+		// clickhouse audit anchor's guardian:latest) need a rolling tag as
+		// well as the immutable content tag.
+		latestRef := reg + "/" + entry.Repository + ":latest"
+		if dryRun {
+			fmt.Fprintf(os.Stderr, "+ docker tag %s %s\n", entry.LocalTag, latestRef)
+			fmt.Fprintf(os.Stderr, "+ docker push %s\n", latestRef)
+		} else {
+			cmd = dockerExecCommand(ctx, "docker", "tag", entry.LocalTag, latestRef)
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("docker tag %s -> %s: %w", entry.LocalTag, latestRef, err)
+			}
+			if err := runDockerPush(ctx, latestRef, false, false); err != nil {
+				fmt.Fprintf(os.Stderr, "  WARNING: docker push %s failed: %v\n", latestRef, err)
+			}
+		}
+
 		if libraryMirror {
 			libraryImageRef := reg + "/library/" + entry.Repository + ":" + tag
 			if dryRun {
