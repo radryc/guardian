@@ -95,6 +95,10 @@
           <i data-lucide="layout-grid" class="w-4 h-4 shrink-0 opacity-85"></i>
           <span>Overview</span>
         </button>
+        <button class="nav-item" data-tab-target="trafficPanel">
+          <i data-lucide="network" class="w-4 h-4 shrink-0 opacity-85"></i>
+          <span>Traffic</span>
+        </button>
         <button class="nav-item" data-tab-target="registryPanel">
           <i data-lucide="link-2" class="w-4 h-4 shrink-0 opacity-85"></i>
           <span>Connections</span>
@@ -232,6 +236,44 @@
           </div>
         </div>
         <div id="appGrid" class="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-2.5 text-sm text-text-muted">Loading partitions…</div>
+      </section>
+
+      <!-- Traffic panel -->
+      <section id="trafficPanel" class="panel hidden px-6 py-5 space-y-5">
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Load balancers</h2>
+            <p class="muted text-[13px]">Native cloud and Kubernetes load balancers, plus lb-edge routes, from one inventory.</p>
+          </div>
+          <div class="s-toolbar">
+            <label class="grid gap-1 text-[12px] text-text-secondary">
+              <span>Provider</span>
+              <select id="trafficProviderFilter" class="search-input w-44">
+                <option value="">All providers</option>
+                <option value="aws">AWS</option>
+                <option value="gcp">GCP</option>
+                <option value="kubernetes">Kubernetes</option>
+                <option value="lb-edge">lb-edge</option>
+              </select>
+            </label>
+            <label class="grid gap-1 text-[12px] text-text-secondary">
+              <span>Source</span>
+              <select id="trafficSourceFilter" class="search-input w-40">
+                <option value="">All sources</option>
+                <option value="managed">Managed</option>
+                <option value="observed">Observed</option>
+                <option value="registry">Registry</option>
+              </select>
+            </label>
+            <label class="grid gap-1 text-[12px] text-text-secondary flex-1 min-w-48">
+              <span>Search</span>
+              <input id="trafficSearch" class="search-input" type="search" placeholder="Filter name, endpoint, partition…">
+            </label>
+            <button id="trafficRefresh" class="btn-secondary mb-0.5" type="button">Refresh</button>
+            <span id="trafficSummary" class="text-[12px] text-text-muted mb-2 ml-auto"></span>
+          </div>
+          <div id="trafficTable" class="text-sm text-text-muted">Loading load balancers…</div>
+        </article>
       </section>
 
       <!-- Topology panel -->

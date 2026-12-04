@@ -36,6 +36,7 @@ import { renderTopology, renderTopologyLegend } from "./topology";
 import { initScanPanel, renderScanPanel } from "./scan";
 import { initRegistryPanel, renderRegistryPanel } from "./registry";
 import { initUnmanagedPanel, renderUnmanagedPanel } from "./unmanaged";
+import { initTrafficPanel, renderTrafficPanel } from "./traffic";
 import { initBuilderPanel } from "./builder";
 import { initSetsPanel, renderSets, selectedSetName } from "./sets";
 import { initDisplaySwitcher } from "./display";
@@ -243,6 +244,7 @@ let paletteActive = 0;
 function buildPaletteCommands(): PaletteCommand[] {
   const panels: Array<[string, string]> = [
     ["Overview", "overviewPanel"],
+    ["Traffic", "trafficPanel"],
     ["Topology", "topologyPanel"],
     ["Rollouts", "rolloutsPanel"],
     ["History", "historyPanel"],
@@ -514,6 +516,9 @@ async function refreshOverview(loadSelected = true): Promise<void> {
   state.overview = await fetchJSON("/api/overview");
   renderSummary();
   renderPartitionBrowser();
+  if (state.activePanel === "trafficPanel") {
+    renderTrafficPanel(true).catch(handleError);
+  }
 
   const current = state.selectedPartition;
   const names = (state.overview?.partitions ?? []).map((p: any) => p.name as string);
@@ -631,6 +636,9 @@ function activatePanel(panelId: string, scope?: PanelScope): void {
       builder.render();
     }
   }
+  if (panelId === "trafficPanel") {
+    renderTrafficPanel(true).catch(handleError);
+  }
   renderPageChrome();
   renderSets();
 
@@ -654,7 +662,7 @@ function hydrateStateFromLocation(): void {
   const set = params.get("set");
   if (set) state.selectedSet = set.trim();
   const panel = params.get("panel");
-  if (["overviewPanel", "builderPanel", "topologyPanel", "rolloutsPanel", "historyPanel", "scanPanel", "registryPanel", "unmanagedPanel", "setPanel"].includes(panel ?? "")) {
+  if (["overviewPanel", "trafficPanel", "builderPanel", "topologyPanel", "rolloutsPanel", "historyPanel", "scanPanel", "registryPanel", "unmanagedPanel", "setPanel"].includes(panel ?? "")) {
     state.activePanel = panel!;
   }
   const rawLimit = Number.parseInt(params.get("historyLimit") ?? "", 10);
@@ -2575,6 +2583,7 @@ function renderTopologyDetailsPanel(): void {
 // ── Render: page chrome ───────────────────────────────
 const PANEL_COPY: Record<string, { eyebrow: string; title: string }> = {
   overviewPanel: { eyebrow: "Control center", title: "Overview" },
+  trafficPanel: { eyebrow: "Control center", title: "Traffic" },
   setPanel: { eyebrow: "Set", title: "Set" },
   registryPanel: { eyebrow: "Control center", title: "Connections" },
   unmanagedPanel: { eyebrow: "Control center", title: "Adopt" },
@@ -2637,6 +2646,9 @@ function renderPageChrome(): void {
   }
   if (activePanel === "registryPanel") {
     subtitle = "Agents, source repositories, and partition bindings.";
+  }
+  if (activePanel === "trafficPanel") {
+    subtitle = "Native cloud, Kubernetes, and lb-edge load balancers.";
   }
   if (activePanel === "setPanel") {
     subtitle = "Named group of partitions; membership is virtual.";
@@ -3254,6 +3266,7 @@ function wireEvents(): void {
   initScanPanel(handleError);
   initRegistryPanel(handleError);
   initUnmanagedPanel(handleError);
+  initTrafficPanel(handleError);
   document.getElementById("adoptScanButton")?.addEventListener("click", () => activatePanel("scanPanel"));
   initSetsPanel({
     getOverview: () => state.overview,
