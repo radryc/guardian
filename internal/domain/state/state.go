@@ -111,6 +111,19 @@ type ResourceObservation struct {
 	// (Cloud Run revisions, Kubernetes pods). They remain in the inventory for
 	// deployment history but are hidden from the default topology.
 	Ephemeral bool `json:"ephemeral,omitempty"`
+	// ServiceType is the Kubernetes Service spec.type (ClusterIP, NodePort,
+	// LoadBalancer) when the observed resource is a Service.
+	ServiceType string `json:"serviceType,omitempty"`
+	// ManagedAsset is the Guardian asset name that owns the live resource when
+	// the provider inventory carries the guardian.asset label.
+	ManagedAsset string `json:"managedAsset,omitempty"`
+	// Endpoint is the provider-reported address for the resource (load-balancer
+	// DNS name, forwarding-rule IP, or Kubernetes ingress).
+	Endpoint string `json:"endpoint,omitempty"`
+	// Listeners are provider-reported listener ports.
+	Listeners []ListenerObservation `json:"listeners,omitempty"`
+	// Backends are provider-reported target names or identifiers.
+	Backends []string `json:"backends,omitempty"`
 
 	// Live CloudFormation identity and status from ListStackResources.
 	PhysicalID       string    `json:"physicalId,omitempty"`
@@ -131,6 +144,14 @@ type ResourceRelation struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target"`
 	Label  string `json:"label,omitempty"`
+}
+
+// ListenerObservation is one provider-reported listener on an observed
+// resource (for example a Kubernetes Service port or an ELB listener).
+type ListenerObservation struct {
+	Name     string `json:"name,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	Port     int32  `json:"port,omitempty"`
 }
 
 const (

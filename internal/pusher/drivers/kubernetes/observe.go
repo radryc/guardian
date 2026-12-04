@@ -161,6 +161,12 @@ func applyResourceStatus(resource *k8sobserve.Resource, status, spec, data map[s
 		}
 		resource.Status = serviceType
 		resource.Ready = strings.TrimSpace(stringValue(spec["clusterIP"]))
+		resource.Ports = observedServicePorts(spec["ports"])
+		if serviceType == "LoadBalancer" {
+			if address := loadBalancerIngress(status); address != "" {
+				resource.Ready = address
+			}
+		}
 	case "PersistentVolumeClaim":
 		resource.Status = stringValue(status["phase"])
 		if capacity, ok := status["capacity"].(map[string]any); ok {
@@ -184,6 +190,58 @@ func applyResourceStatus(resource *k8sobserve.Resource, status, spec, data map[s
 			}
 		}
 	}
+}
+
+func observedServicePorts(value any) []k8sobserve.ServicePort {
+	entries, ok := value.([]any)
+	if !ok || len(entries) == 0 {
+		return nil
+	}
+	out := make([]k8sobserve.ServicePort, 0, len(entries))
+	for _, entry := range entries {
+		fields, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		port := intValue(fields["port"])
+		if port <= 0 {
+			continue
+		}
+		protocol := strings.ToLower(strings.TrimSpace(stringValue(fields["protocol"])))
+		if protocol == "" {
+			protocol = "tcp"
+		}
+		out = append(out, k8sobserve.ServicePort{
+			Name:     strings.TrimSpace(stringValue(fields["name"])),
+			Protocol: protocol,
+			Port:     int32(port),
+		})
+	}
+	return out
+}
+
+func loadBalancerIngress(status map[string]any) string {
+	loadBalancer, ok := status["loadBalancer"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	ingress, ok := loadBalancer["ingress"].([]any)
+	if !ok {
+		return ""
+	}
+	for _, entry := range ingress {
+		fields, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if hostname := strings.TrimSpace(stringValue(fields["hostname"])); hostname != "" {
+			return hostname
+		}
+		if ip := strings.TrimSpace(stringValue(fields["ip"])); ip != "" {
+			return ip
+		}
+	}
+	return ""
 }
 
 func stringValue(value any) string {

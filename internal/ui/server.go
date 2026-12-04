@@ -680,6 +680,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/catalog", s.handleCatalog)
 	mux.HandleFunc("/api/partitions", s.handlePartitions)
 	mux.HandleFunc("/api/partitions/", s.handlePartitionRoute)
+	mux.HandleFunc("/api/traffic/loadbalancers", s.handleLBInventory)
+	mux.HandleFunc("/api/traffic/actions", s.handleLBTrafficAction)
 	mux.HandleFunc("/api/scans", s.handleScans)
 	mux.HandleFunc("/api/scans/", s.handleScanRoute)
 	mux.HandleFunc("/api/pushers", s.handlePushers)
