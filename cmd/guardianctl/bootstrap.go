@@ -218,7 +218,7 @@ func devInitCommand() *command.Command {
 					cfg.Storage.Images.Server, cfg.Storage.Images.Router,
 					cfg.Storage.Images.Fetcher, cfg.Storage.Images.Search,
 					cfg.Storage.Images.Registry, cfg.Storage.Images.LB,
-					cfg.Storage.Images.LogQuery,
+					cfg.Storage.Images.LogQuery, cfg.Storage.Images.Fuse,
 				}
 				guardImages := []string{
 					cfg.Guardian.Images.Guardiand, cfg.Guardian.Images.PusherK8s,
@@ -228,6 +228,11 @@ func devInitCommand() *command.Command {
 					guardImages = append(guardImages, cfg.Guardian.Images.PusherAws)
 				}
 				allImages := append(storeImages, guardImages...)
+				if useBootstrapIntents {
+					if err := aliasBuiltImagesForKind(ctx, bootstrapDir, allImages, *dryRun); err != nil {
+						return fmt.Errorf("aliasing images for kind: %w", err)
+					}
+				}
 				if err := bootstrap.LoadImagesIntoKind(ctx, allImages, *dryRun); err != nil {
 					return fmt.Errorf("loading images into kind: %w", err)
 				}
@@ -1388,6 +1393,7 @@ func applyDevTag(cfg *bootstrap.Config, tag string) {
 	s.Registry = strings.Replace(s.Registry, ":latest", suffix, 1)
 	s.LB = strings.Replace(s.LB, ":latest", suffix, 1)
 	s.LogQuery = strings.Replace(s.LogQuery, ":latest", suffix, 1)
+	s.Fuse = strings.Replace(s.Fuse, ":latest", suffix, 1)
 	g := &cfg.Guardian.Images
 	g.Guardiand = strings.Replace(g.Guardiand, ":latest", suffix, 1)
 	g.PusherK8s = strings.Replace(g.PusherK8s, ":latest", suffix, 1)
