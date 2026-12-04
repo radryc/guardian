@@ -62,6 +62,9 @@ func TestGCPResourceObservationsKeepFlatDurableResourcesAndMarkRevisions(t *test
 	if service.Provider != "gcp" || service.Ephemeral {
 		t.Fatalf("service = %+v", service)
 	}
+	if service.ManagedAsset != "app" {
+		t.Fatalf("service managed asset = %q, want app", service.ManagedAsset)
+	}
 	revisions := byType["run.googleapis.com/Revision"]
 	if len(revisions) != 2 {
 		t.Fatalf("revisions = %d", len(revisions))
@@ -130,7 +133,7 @@ func TestK8sResourceObservationsFlattenManagedObjects(t *testing.T) {
 		GeneratedAt: time.Now().UTC(),
 		Resources: []k8sobserve.Resource{
 			{Namespace: "doctor", Intent: "controller", Asset: "controller", Kind: "Deployment", Name: "controller", Status: "Available", Ready: "1/1 ready"},
-			{Namespace: "doctor", Intent: "controller", Asset: "controller", Kind: "Service", Name: "controller", Status: "ClusterIP", Ready: "10.0.0.1"},
+			{Namespace: "doctor", Intent: "controller", Asset: "controller", ManagedAsset: "controller", Kind: "Service", Name: "controller", Status: "LoadBalancer", Ready: "lb.example.com", Ports: []k8sobserve.ServicePort{{Name: "http", Protocol: "tcp", Port: 80}}},
 		},
 	}
 	resources := k8sResourceObservations(inventory)
@@ -142,6 +145,16 @@ func TestK8sResourceObservationsFlattenManagedObjects(t *testing.T) {
 	}
 	if resources[1].AssetName != "k8s-res-service-controller" {
 		t.Fatalf("asset name = %q, want k8s-res-service-controller", resources[1].AssetName)
+	}
+	service := resources[1]
+	if service.ServiceType != "LoadBalancer" || service.ManagedAsset != "controller" {
+		t.Fatalf("service identity = %+v", service)
+	}
+	if service.Endpoint != "lb.example.com" {
+		t.Fatalf("service endpoint = %q", service.Endpoint)
+	}
+	if len(service.Listeners) != 1 || service.Listeners[0].Port != 80 || service.Listeners[0].Protocol != "tcp" {
+		t.Fatalf("service listeners = %+v", service.Listeners)
 	}
 	for _, resource := range resources {
 		if resource.Provider != "kubernetes" || resource.Ephemeral {

@@ -207,6 +207,25 @@ func k8sResourceObservations(inventory k8sobserve.Inventory) []statedomain.Resou
 		} else {
 			seed += "-" + name
 		}
+		serviceType := ""
+		if strings.EqualFold(kind, "Service") {
+			serviceType = strings.TrimSpace(resource.Status)
+		}
+		listeners := make([]statedomain.ListenerObservation, 0, len(resource.Ports))
+		for _, port := range resource.Ports {
+			if port.Port <= 0 {
+				continue
+			}
+			listeners = append(listeners, statedomain.ListenerObservation{
+				Name:     strings.TrimSpace(port.Name),
+				Protocol: strings.TrimSpace(port.Protocol),
+				Port:     port.Port,
+			})
+		}
+		endpoint := ""
+		if strings.EqualFold(kind, "Service") {
+			endpoint = strings.TrimSpace(ready)
+		}
 		out = append(out, statedomain.ResourceObservation{
 			LogicalID:     logicalID,
 			CfnType:       kind,
@@ -215,6 +234,10 @@ func k8sResourceObservations(inventory k8sobserve.Inventory) []statedomain.Resou
 			Status:        statedomain.ResourceInSync,
 			Provider:      "kubernetes",
 			Location:      strings.TrimSpace(resource.Namespace),
+			ServiceType:   serviceType,
+			ManagedAsset:  strings.TrimSpace(resource.ManagedAsset),
+			Endpoint:      endpoint,
+			Listeners:     listeners,
 			PhysicalID:    logicalID,
 			LiveStatus:    ready,
 			LiveUpdatedAt: observedAt,
@@ -238,14 +261,17 @@ func gcpResourceObservations(partition string, stack gcpobserve.StackState, inte
 		resource gcpobserve.StackResource
 		owned    bool
 		revision bool
+		asset    string
 	}
 	candidates := make([]candidate, 0, len(stack.Resources))
 	for _, resource := range stack.Resources {
 		revision := strings.Contains(strings.ToLower(resource.AssetType), "/revision")
+		asset := gcpAssetForResource(partition, intent.Metadata.Name, resource, assets, state.Outputs)
 		candidates = append(candidates, candidate{
 			resource: resource,
-			owned:    gcpResourceOwned(partition, intent.Metadata.Name, resource, assets, state.Outputs),
+			owned:    asset != "",
 			revision: revision,
+			asset:    asset,
 		})
 	}
 	// A revision belongs to the intent when its service sibling is owned.
@@ -307,6 +333,7 @@ func gcpResourceObservations(partition string, stack gcpobserve.StackState, inte
 			Status:        status,
 			Provider:      "gcp",
 			Location:      strings.TrimSpace(resource.Location),
+			ManagedAsset:  item.asset,
 			PhysicalID:    resource.Name,
 			LiveStatus:    strings.TrimSpace(resource.State),
 			LiveUpdatedAt: updated,
@@ -327,6 +354,12 @@ func gcpResourceObservations(partition string, stack gcpobserve.StackState, inte
 }
 
 func gcpResourceOwned(partition, intent string, resource gcpobserve.StackResource, assets []string, outputs map[string]string) bool {
+	return gcpAssetForResource(partition, intent, resource, assets, outputs) != ""
+}
+
+// gcpAssetForResource returns the Guardian asset that owns an observed GCP
+// resource, or an empty string when the resource is not owned by the intent.
+func gcpAssetForResource(partition, intent string, resource gcpobserve.StackResource, assets []string, outputs map[string]string) string {
 	candidates := []string{resource.Name, resource.DisplayName}
 	prefixes := []string{
 		"guardian-" + partition + "-" + intent + "-",
@@ -345,7 +378,7 @@ func gcpResourceOwned(partition, intent string, resource gcpobserve.StackResourc
 			for _, asset := range assets {
 				for _, assetName := range []string{asset, gcpNameSegment(asset)} {
 					if remainder == assetName || strings.HasPrefix(remainder, assetName+"-") {
-						return true
+						return asset
 					}
 				}
 			}
@@ -359,11 +392,11 @@ func gcpResourceOwned(partition, intent string, resource gcpobserve.StackResourc
 		}
 		for _, candidate := range candidates {
 			if strings.EqualFold(lastResourceSegment(candidate), output) {
-				return true
+				return asset
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 func gcpRevisionBelongsTo(revision, service gcpobserve.StackResource) bool {

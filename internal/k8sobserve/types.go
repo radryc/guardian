@@ -6,6 +6,13 @@ package k8sobserve
 
 import "time"
 
+// ServicePort is one spec.ports entry on a Kubernetes Service.
+type ServicePort struct {
+	Name     string `json:"name,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	Port     int32  `json:"port,omitempty"`
+}
+
 // Resource is one live Kubernetes object managed by Guardian. Sensitive
 // payloads (Secret data, ConfigMap values) are never copied into the
 // inventory.
@@ -22,6 +29,7 @@ type Resource struct {
 	UID            string            `json:"uid,omitempty"`
 	Status         string            `json:"status,omitempty"`
 	Ready          string            `json:"ready,omitempty"`
+	Ports          []ServicePort     `json:"ports,omitempty"`
 	Replicas       int               `json:"replicas,omitempty"`
 	Available      int               `json:"available,omitempty"`
 	CreatedAt      time.Time         `json:"createdAt,omitempty"`
