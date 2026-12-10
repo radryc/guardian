@@ -552,6 +552,9 @@ func (s *Server) authorizeMutation(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
+	if s.access == nil {
+		return s.allowUnpolicedMutations
+	}
 	if !s.access.Enforcing() {
 		if !s.allowUnpolicedMutations {
 			return false
@@ -576,6 +579,9 @@ func (s *Server) authorizeMutation(r *http.Request) bool {
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/sets/") {
 		return s.authorizeSetMutation(r)
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/rollouts/") {
+		return s.authorizeRolloutMutation(r)
 	}
 	if name, ok := partitionFromAPIPath(r.URL.Path); ok {
 		return s.access.CanModify(r.Context(), name)
@@ -680,6 +686,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/catalog", s.handleCatalog)
 	mux.HandleFunc("/api/partitions", s.handlePartitions)
 	mux.HandleFunc("/api/partitions/", s.handlePartitionRoute)
+	mux.HandleFunc("/api/rollouts", s.handleRollouts)
+	mux.HandleFunc("/api/rollouts/", s.handleRolloutRoute)
 	mux.HandleFunc("/api/traffic/loadbalancers", s.handleLBInventory)
 	mux.HandleFunc("/api/traffic/actions", s.handleLBTrafficAction)
 	mux.HandleFunc("/api/scans", s.handleScans)

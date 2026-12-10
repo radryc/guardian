@@ -91,6 +91,12 @@ type PartitionSummary struct {
 	LastReconciledAt  time.Time `json:"lastReconciledAt"`
 	LastDeploymentAt  time.Time `json:"lastDeploymentAt"`
 	Errors            []string  `json:"errors,omitempty"`
+	// RolloutStrategies, RolloutAssets, and RolloutHealthChecks summarize the
+	// progressive-delivery configuration so the overview and set views can
+	// show which strategy each application uses.
+	RolloutStrategies   []string `json:"rolloutStrategies,omitempty"`
+	RolloutAssets       int      `json:"rolloutAssets,omitempty"`
+	RolloutHealthChecks []string `json:"rolloutHealthChecks,omitempty"`
 }
 
 type PartitionDetailResponse struct {
@@ -566,6 +572,39 @@ func summarizePartition(detail *PartitionDetailResponse) PartitionSummary {
 	summary.HealthyAssets = detail.Health.Healthy
 	summary.AttentionAssets = detail.Health.Attention + detail.Health.Pending
 	summary.FailingAssets = detail.Health.Failing
+
+	strategies := map[string]struct{}{}
+	checks := map[string]struct{}{}
+	for _, intent := range detail.Intents {
+		for _, asset := range intent.Manifest.Spec.Assets {
+			if asset.Rollout == nil {
+				continue
+			}
+			summary.RolloutAssets++
+			if strategy, _ := asset.Rollout["strategy"].(string); strategy != "" {
+				strategies[strategy] = struct{}{}
+			}
+			analysis, _ := asset.Rollout["analysis"].(map[string]any)
+			metrics, _ := analysis["metrics"].([]any)
+			for _, raw := range metrics {
+				entry, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if name, _ := entry["name"].(string); name != "" {
+					checks[name] = struct{}{}
+				}
+			}
+		}
+	}
+	for strategy := range strategies {
+		summary.RolloutStrategies = append(summary.RolloutStrategies, strategy)
+	}
+	sort.Strings(summary.RolloutStrategies)
+	for check := range checks {
+		summary.RolloutHealthChecks = append(summary.RolloutHealthChecks, check)
+	}
+	sort.Strings(summary.RolloutHealthChecks)
 
 	// Compute last stable state based on resolved assets only (ignore pending).
 	// This is shown in the overview tile so a brief reconcile pass doesn't

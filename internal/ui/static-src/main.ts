@@ -530,6 +530,7 @@ async function refreshOverview(loadSelected = true): Promise<void> {
     state.detail = null;
     state.history = null;
     state.rollouts = null;
+    state.rolloutExecutions = [];
     state.expandedRolloutKeys = {};
     renderPartitionDetail();
     renderHistory();
@@ -560,6 +561,9 @@ async function selectPartition(name: string, announce = true): Promise<void> {
     state.rollouts = null;
     state.rolloutsLoading = false;
     state.rolloutsError = "";
+    state.rolloutExecutions = [];
+    state.rolloutExecutionsLoading = false;
+    state.rolloutExecutionsError = "";
   }
   syncLocationState();
   renderPartitionBrowser();
@@ -701,7 +705,13 @@ async function fetchPartitionHistory(name: string): Promise<any> {
 }
 
 async function fetchPartitionRollouts(name: string): Promise<any> {
-  return fetchJSON(`/api/partitions/${encodeURIComponent(name)}/rollouts`);
+  const since = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+  return fetchJSON(`/api/partitions/${encodeURIComponent(name)}/rollouts?limit=10&since=${encodeURIComponent(since)}`);
+}
+
+async function fetchPartitionRolloutExecutions(name: string): Promise<any[]> {
+  const response = await fetchJSON(`/api/rollouts?all=true&partition=${encodeURIComponent(name)}`);
+  return Array.isArray(response?.rollouts) ? response.rollouts : [];
 }
 
 function syncHistoryControlsFromState(): void {
@@ -790,6 +800,9 @@ async function ensureRolloutsLoaded(force = false): Promise<void> {
     state.rollouts = null;
     state.rolloutsLoading = false;
     state.rolloutsError = "";
+    state.rolloutExecutions = [];
+    state.rolloutExecutionsLoading = false;
+    state.rolloutExecutionsError = "";
     renderRollouts();
     renderPageChrome();
     return;
@@ -807,24 +820,34 @@ async function ensureRolloutsLoaded(force = false): Promise<void> {
   const requestSeq = ++rolloutsRequestSeq;
   state.rolloutsLoading = true;
   state.rolloutsError = "";
+  state.rolloutExecutionsLoading = true;
+  state.rolloutExecutionsError = "";
   renderRollouts();
   renderPageChrome();
   try {
-    const rollouts = await fetchPartitionRollouts(partition);
+    const [historyResult, executionResult] = await Promise.allSettled([
+      fetchPartitionRollouts(partition),
+      fetchPartitionRolloutExecutions(partition),
+    ]);
     if (requestSeq !== rolloutsRequestSeq || state.selectedPartition !== partition) {
       return;
     }
-    state.rollouts = rollouts;
-  } catch (error: any) {
-    if (requestSeq !== rolloutsRequestSeq || state.selectedPartition !== partition) {
-      return;
+    if (historyResult.status === "fulfilled") {
+      state.rollouts = historyResult.value;
+    } else {
+      state.rollouts = null;
+      state.rolloutsError = historyResult.reason?.message ?? "Failed to load rollout history.";
     }
-    state.rollouts = null;
-    state.rolloutsError = error?.message ?? "Failed to load rollouts.";
-    throw error;
+    if (executionResult.status === "fulfilled") {
+      state.rolloutExecutions = executionResult.value;
+    } else {
+      state.rolloutExecutions = [];
+      state.rolloutExecutionsError = executionResult.reason?.message ?? "Failed to load active rollouts.";
+    }
   } finally {
     if (requestSeq === rolloutsRequestSeq) {
       state.rolloutsLoading = false;
+      state.rolloutExecutionsLoading = false;
       renderRollouts();
       renderPageChrome();
     }
@@ -908,6 +931,7 @@ function renderPartitionList(): void {
           <span>${item.intentCount ?? 0} intents</span>
           <span>${item.assetCount ?? 0} assets</span>
           <span>${item.healthyAssets ?? item.servicesHealthy ?? 0} stable</span>
+          ${(item.rolloutStrategies ?? []).length ? `<span class="partition-list-rollout">${(item.rolloutStrategies ?? []).map((strategy: string) => escapeHtml(rolloutStrategyLabel(strategy))).join(" · ")}</span>` : ""}
         </div>
       </button>
     `;
@@ -941,6 +965,7 @@ function renderAppGrid(): void {
           <div class="app-tile-name">${escapeHtml(item.name)}</div>
           ${item.originLabel ? `<div class="app-tile-origin"><span class="origin-pill origin-${escapeAttr(item.origin ?? "native")}" title="${escapeAttr(item.originDetail ?? "")}">${escapeHtml(item.originLabel)}</span></div>` : ""}
           ${labels.length ? `<div class="app-tile-labels">${labels.map((l: string) => `<span class="app-tile-label">${escapeHtml(l)}</span>`).join("")}</div>` : ""}
+          ${(item.rolloutStrategies ?? []).length ? `<div class="app-tile-rollout">${(item.rolloutStrategies ?? []).map((strategy: string) => rolloutStrategyBadge(strategy)).join("")}</div>` : ""}
           <div class="app-tile-status-row">
             <span class="status-row">
               <span class="status-dot status-dot-${escapeAttr(item.health ?? "neutral")}"></span>
@@ -1024,7 +1049,6 @@ function renderPartitionDetail(): void {
   renderAttentionAssets();
   renderIntentCards();
   renderServiceHealth();
-  renderRecentEvents();
   renderPageChrome();
 }
 
@@ -1287,6 +1311,11 @@ function renderIntentCards(): void {
   container.className = "intent-stack";
   container.innerHTML = intents.map((intent: any) => {
     const catSummary = summarizeIntentCategories(intent.assets ?? []);
+    const intentRolloutStrategies = [...new Set(((intent.manifest?.spec?.assets ?? []) as any[])
+      .filter((asset: any) => asset?.rollout)
+      .map((asset: any) => String(asset.rollout.strategy ?? "").trim())
+      .filter(Boolean))];
+    const manifestAssets = new Map<string, any>(((intent.manifest?.spec?.assets ?? []) as any[]).map((asset: any) => [asset.name, asset]));
     const activityOpen = state.activityDrawer.intentName === intent.name;
     const assetGroups = groupAssetsByCategory(intent.assets ?? []);
     const assetsHtml = assetGroups.map((group: any) => `
@@ -1302,6 +1331,7 @@ function renderIntentCards(): void {
             const expanded = state.expandedAssetKey === assetKey;
             const cat = assetCategory(asset.type);
             const isProbeAsset = String(asset.type ?? "").toLowerCase() === "probe";
+            const rollout = manifestAssets.get(asset.name)?.rollout;
             const detailsHeading = isProbeAsset ? "Journey steps" : "Manifest details";
             const expandCopy = isProbeAsset
               ? "Show journey steps and expected results"
@@ -1335,6 +1365,7 @@ function renderIntentCards(): void {
                     <div class="asset-chip-type-row">
                       <span class="asset-chip-type">${escapeHtml(assetTitle(asset.type))}</span>
                       <span class="asset-chip-category">${escapeHtml(cat)}</span>
+                      ${rollout ? rolloutStrategyBadge(String(rollout.strategy ?? "")) : ""}
                       ${asset.originLabel ? `<span class="asset-origin asset-origin-${escapeAttr(asset.origin ?? "native")}" title="${escapeAttr(asset.template ? `${asset.originLabel} · ${asset.template}` : asset.originLabel)}">${escapeHtml(asset.originLabel)}</span>` : ""}
                     </div>
                   </div>
@@ -1391,6 +1422,7 @@ function renderIntentCards(): void {
               <span class="pill">${escapeHtml(intent.targetSummary ?? "Unassigned")}</span>
               ${(intent.joined ?? []).map((j: string) => `<span class="pill">joins ${escapeHtml(j)}</span>`).join("")}
               ${catSummary.map((g: any) => `<span class="pill">${escapeHtml(`${g.category} ${g.count}`)}</span>`).join("")}
+              ${intentRolloutStrategies.map((strategy: string) => rolloutStrategyBadge(strategy)).join("")}
               ${intent.locked ? `<span class="pill">locked</span>` : ""}
               <button class="activity-btn ${activityOpen ? "active" : ""}" type="button" data-activity-intent="${escapeAttr(intent.name)}">&#9685;</button>
             </div>
@@ -1623,18 +1655,6 @@ function renderServiceHealthMeta(service: any): string {
 }
 
 // ── Render: recent events ─────────────────────────────
-function renderRecentEvents(): void {
-  const container = document.getElementById("recentEventsList");
-  if (!container) return;
-  const events = state.detail?.recentEvents ?? [];
-  if (!events.length) {
-    container.className = "empty-state text-sm text-text-muted";
-    container.textContent = "Recent event history loads only in the History tab.";
-    return;
-  }
-  container.className = "timeline-stack";
-  container.innerHTML = groupEventsByType(events).map(renderEventCard).join("");
-}
 
 // ── Render: history panel ─────────────────────────────
 function renderHistory(): void {
@@ -1717,29 +1737,311 @@ function renderRollouts(): void {
   if (!container) return;
   if (!state.selectedPartition) {
     container.className = "empty-state text-sm text-text-muted";
-    container.textContent = "Select a partition to inspect rollout history.";
-    return;
-  }
-  if (state.rolloutsLoading) {
-    container.className = "loading-state text-sm text-text-muted";
-    container.textContent = "Loading rollouts…";
-    return;
-  }
-  if (state.rolloutsError) {
-    container.className = "empty-state text-sm text-text-muted";
-    container.textContent = state.rolloutsError;
-    return;
-  }
-  const rollouts: any[] = state.rollouts?.rollouts ?? [];
-  if (!rollouts.length) {
-    container.className = "empty-state text-sm text-text-muted";
-    container.textContent = "No archived rollouts were found for this partition yet.";
+    container.textContent = "Select a partition to inspect rollouts.";
     return;
   }
 
+  const configs = rolloutConfigsFromDetail();
+  const executions = state.rolloutExecutions ?? [];
+  const history: any[] = state.rollouts?.rollouts ?? [];
+  const sections: string[] = [];
+
+  sections.push(renderRolloutConfigSection(configs));
+  sections.push(renderRolloutExecutionSection(executions));
+
+  if (state.rolloutsLoading && !history.length) {
+    sections.push(`<div class="loading-state text-sm text-text-muted">Loading archived rollouts…</div>`);
+  } else if (state.rolloutsError) {
+    sections.push(`<div class="empty-state text-sm text-text-muted">${escapeHtml(state.rolloutsError)}</div>`);
+  } else if (history.length) {
+    sections.push(renderRolloutHistoryTimeline(history));
+  } else if (!configs.length && !executions.length) {
+    sections.push(`<div class="empty-state text-sm text-text-muted">No rollout configuration or archived rollouts were found for this partition yet.</div>`);
+  }
+
+  container.className = "rollout-view";
+  container.innerHTML = sections.join("");
+
+  container.querySelectorAll<HTMLElement>("[data-rollout-toggle]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      const rolloutKey = button.dataset.rolloutToggle ?? "";
+      if (!rolloutKey) return;
+      toggleRolloutExpanded(rolloutKey);
+    });
+  });
+}
+
+function rolloutConfigsFromDetail(): any[] {
+  const out: any[] = [];
+  for (const intent of state.detail?.intents ?? []) {
+    for (const asset of intent.manifest?.spec?.assets ?? []) {
+      if (!asset?.rollout) continue;
+      out.push({
+        intent: intent.name,
+        asset: asset.name,
+        type: asset.type,
+        rollout: asset.rollout,
+        deployment: intent.state?.outputs?.[`${asset.name}.id`] ?? "",
+      });
+    }
+  }
+  return out;
+}
+
+function rolloutStrategyLabel(value: string): string {
+  const key = String(value ?? "").trim().toLowerCase();
+  if (key === "bluegreen") return "Blue / Green";
+  if (key === "canary") return "Canary";
+  if (key === "rolling") return "Rolling";
+  return value ? humanize(value) : "Rollout";
+}
+
+function rolloutStrategyBadge(value: string): string {
+  const key = String(value ?? "").trim().toLowerCase();
+  return `<span class="rollout-badge rollout-badge-${escapeAttr(key)}">${escapeHtml(rolloutStrategyLabel(value))}</span>`;
+}
+
+function renderRolloutConfigSection(configs: any[]): string {
+  if (!configs.length) return "";
+  return `
+    <section class="card rollout-config-section">
+      <div class="card-header">
+        <div class="flex items-center gap-2 flex-wrap">
+          <h2 class="card-title">Rollout strategy &amp; health queries</h2>
+          <span class="pill">${configs.length}</span>
+        </div>
+        <p class="muted text-[13px]">Configured progressive-delivery policy for assets in this partition.</p>
+      </div>
+      <div class="rollout-config-list">
+        ${configs.map((config) => renderRolloutConfigCard(config)).join("")}
+      </div>
+    </section>
+  `;
+}
+
+function renderRolloutConfigCard(config: any): string {
+  const rollout = config.rollout ?? {};
+  const strategy = String(rollout.strategy ?? "").trim() || "unknown";
+  const workload = rollout.workload ?? {};
+  const deployment = String(workload.deployment ?? config.deployment ?? "").trim() || "workload auto-resolved";
+  const metrics: any[] = Array.isArray(rollout.analysis?.metrics) ? rollout.analysis.metrics : [];
+  const stages = rolloutConfigStages(rollout);
+  return `
+    <article class="rollout-config-card">
+      <div class="rollout-config-head">
+        <div class="rollout-config-title">
+          <span class="rollout-config-intent">${escapeHtml(config.intent)}</span>
+          <span class="rollout-config-asset">${escapeHtml(config.asset)}</span>
+          ${rolloutStrategyBadge(strategy)}
+        </div>
+        <span class="pill" title="Rollout-managed Deployment">${escapeHtml(deployment)}</span>
+      </div>
+      <div class="rollout-config-sub">
+        ${workload.container ? `<span>container <code>${escapeHtml(workload.container)}</code></span>` : ""}
+        ${workload.port ? `<span>port <code>${escapeHtml(String(workload.port))}</code></span>` : ""}
+        ${rollout.analysis?.onMissingData ? `<span>missing data: ${escapeHtml(String(rollout.analysis.onMissingData))}</span>` : ""}
+        ${rollout.analysis?.insufficientSamplesAction ? `<span>insufficient: ${escapeHtml(String(rollout.analysis.insufficientSamplesAction))}</span>` : ""}
+      </div>
+      ${stages ? `<div class="rollout-config-stages">${stages}</div>` : ""}
+      <div class="rollout-query-block">
+        <div class="rollout-query-heading">Health queries <span class="pill">${metrics.length}</span></div>
+        ${renderQueryRows(metrics)}
+      </div>
+    </article>
+  `;
+}
+
+function rolloutConfigStages(rollout: any): string {
+  const strategy = String(rollout?.strategy ?? "").trim().toLowerCase();
+  if (strategy === "canary") {
+    const steps: any[] = Array.isArray(rollout.canary?.steps) ? rollout.canary.steps : [];
+    if (!steps.length) return "";
+    return `<div class="rollout-step-rail">${steps.map((step, index) => {
+      const pause = step?.pause?.duration ? ` · ${formatDurationNs(durationToNs(step.pause.duration))}` : step?.pause?.manualApproval ? " · approval" : "";
+      return `<span class="rollout-step" title="Step ${index + 1}"><strong>${escapeHtml(String(step.setWeight ?? "?"))}%</strong>${escapeHtml(pause)}</span>`;
+    }).join("")}</div>`;
+  }
+  if (strategy === "bluegreen") {
+    const bg = rollout.blueGreen ?? {};
+    return `<div class="rollout-config-sub">
+      <span>green replicas <code>${escapeHtml(String(bg.greenReplicas ?? "—"))}</code></span>
+      <span>bake <code>${escapeHtml(String(bg.switch?.postSwitchBake ?? "—"))}</code></span>
+      <span>retain <code>${escapeHtml(String(bg.cleanup?.retainBlueFor ?? "—"))}</code></span>
+    </div>`;
+  }
+  if (strategy === "rolling") {
+    const rolling = rollout.rolling ?? {};
+    return `<div class="rollout-config-sub">
+      <span>mode <code>${escapeHtml(String(rolling.mode ?? "provider"))}</code></span>
+      <span>max surge <code>${escapeHtml(String(rolling.maxSurge ?? "—"))}</code></span>
+      <span>max unavailable <code>${escapeHtml(String(rolling.maxUnavailable ?? "—"))}</code></span>
+      <span>batch <code>${escapeHtml(String(rolling.batchSize ?? "—"))}</code></span>
+    </div>`;
+  }
+  return "";
+}
+
+function renderRolloutExecutionSection(executions: any[]): string {
+  if (!state.rolloutExecutionsLoading && !state.rolloutExecutionsError && !executions.length) return "";
+  const body = state.rolloutExecutionsLoading && !executions.length
+    ? `<div class="loading-state text-sm text-text-muted">Loading automatic rollouts…</div>`
+    : state.rolloutExecutionsError
+      ? `<div class="empty-state text-sm text-text-muted">${escapeHtml(state.rolloutExecutionsError)}</div>`
+      : `<div class="rollout-exec-list">${executions.slice(0, 12).map((exec) => renderRolloutExecutionCard(exec)).join("")}</div>`;
+  return `
+    <section class="card rollout-exec-section">
+      <div class="card-header">
+        <div class="flex items-center gap-2 flex-wrap">
+          <h2 class="card-title">Automatic rollouts</h2>
+          <span class="pill">${executions.length}</span>
+        </div>
+        <p class="muted text-[13px]">Live and recent executions from the rollout controller, with their current stage.</p>
+      </div>
+      ${body}
+    </section>
+  `;
+}
+
+function renderRolloutExecutionCard(exec: any): string {
+  const spec = exec?.Spec ?? {};
+  const strategy = String(exec?.Strategy ?? spec?.Strategy ?? "").trim();
+  const phase = String(exec?.Phase ?? "").trim() || "Unknown";
+  const effectivePhase = phase === "Paused" ? "Progressing" : phase;
+  const phases = rolloutPhases(strategy);
+  const metrics: any[] = Array.isArray(spec?.Analysis?.Queries) ? spec.Analysis.Queries : [];
+  const reason = String(exec?.Reason ?? "").trim();
+  return `
+    <article class="rollout-exec-card">
+      <div class="rollout-exec-head">
+        <div class="rollout-exec-title">
+          <span class="rollout-exec-intent">${escapeHtml(String(exec?.Intent ?? "—"))}</span>
+          <span class="rollout-exec-asset">${escapeHtml(String(exec?.Asset ?? "—"))}</span>
+          ${rolloutStrategyBadge(strategy)}
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+          ${phase === "Paused" ? `<span class="rollout-phase-badge rollout-phase-paused">Paused</span>` : ""}
+          ${phase === "RollingBack" || phase === "RolledBack" ? `<span class="rollout-phase-badge rollout-phase-rollback">${escapeHtml(phase)}</span>` : ""}
+          <span class="rollout-phase-badge rollout-phase-${escapeHtml(phase.toLowerCase())}">${escapeHtml(phase)}</span>
+        </div>
+      </div>
+      ${renderStageBar(phases, effectivePhase)}
+      ${renderCanaryStepRail(spec, exec, phase)}
+      <div class="rollout-exec-meta">
+        <span class="rollout-exec-rev" title="${escapeAttr(String(exec?.FromRevision ?? ""))}">${escapeHtml(shortRevision(exec?.FromRevision))} → ${escapeHtml(shortRevision(exec?.ToRevision))}</span>
+        ${spec?.Workload?.Deployment ? `<span>deployment <code>${escapeHtml(String(spec.Workload.Deployment))}</code></span>` : ""}
+        ${exec?.Step !== undefined ? `<span>step <strong>${escapeHtml(String(exec.Step))}</strong></span>` : ""}
+        ${exec?.RollingUpdated !== undefined ? `<span>wave <strong>${escapeHtml(String(exec.RollingUpdated))}</strong></span>` : ""}
+        ${exec?.CreatedAt ? `<span>${escapeHtml(formatDateTime(String(exec.CreatedAt)))}</span>` : ""}
+      </div>
+      ${reason ? `<div class="rollout-exec-reason">${escapeHtml(reason)}</div>` : ""}
+      ${metrics.length ? `<div class="rollout-query-block"><div class="rollout-query-heading">Health queries</div>${renderQueryRows(metrics.map((q: any) => ({ name: q.Name, query: q.Query, maxDeviationRatio: q.MaxDeviationRatio, hardCap: q.HardCap, minValue: q.MinValue })))}</div>` : ""}
+    </article>
+  `;
+}
+
+function rolloutPhases(strategy: string): { key: string; label: string }[] {
+  if (String(strategy).toLowerCase() === "bluegreen") {
+    return [
+      { key: "ProvisioningGreen", label: "Provision green" },
+      { key: "GreenReady", label: "Green ready" },
+      { key: "PreSwitchAnalysis", label: "Pre-switch analysis" },
+      { key: "Switching", label: "Switch" },
+      { key: "Baking", label: "Bake" },
+      { key: "Promoting", label: "Promote" },
+      { key: "Retaining", label: "Retain" },
+      { key: "Completed", label: "Complete" },
+    ];
+  }
+  if (String(strategy).toLowerCase() === "rolling") {
+    return [
+      { key: "Rolling", label: "Rolling waves" },
+      { key: "Completed", label: "Complete" },
+    ];
+  }
+  return [
+    { key: "Initializing", label: "Initialize" },
+    { key: "Warmup", label: "Warmup" },
+    { key: "Progressing", label: "Weight steps" },
+    { key: "Promoting", label: "Promote" },
+    { key: "Completed", label: "Complete" },
+  ];
+}
+
+function renderStageBar(phases: { key: string; label: string }[], phase: string): string {
+  const current = phases.findIndex((item) => item.key.toLowerCase() === String(phase).toLowerCase());
+  return `<div class="rollout-stage-bar">${phases.map((item, index) => {
+    const cls = current < 0 ? "" : index < current ? "done" : index === current ? "active" : "";
+    return `<span class="rollout-stage ${cls}" title="${escapeAttr(item.key)}">${escapeHtml(item.label)}</span>`;
+  }).join("")}</div>`;
+}
+
+function renderCanaryStepRail(spec: any, exec: any, phase: string): string {
+  const steps: any[] = Array.isArray(spec?.Steps) ? spec.Steps : [];
+  if (!steps.length) return "";
+  return `<div class="rollout-step-rail">${steps.map((step, index) => {
+    const done = exec?.Step > index || phase === "Promoting" || phase === "Completed";
+    const active = phase === "Progressing" && exec?.Step === index;
+    const pause = step?.Pause > 0 ? ` · ${formatDurationNs(step.Pause)}` : step?.ManualApproval ? " · approval" : "";
+    return `<span class="rollout-step ${done ? "done" : active ? "active" : ""}"><strong>${escapeHtml(String(step.Weight ?? "?"))}%</strong>${escapeHtml(pause)}</span>`;
+  }).join("")}</div>`;
+}
+
+function renderQueryRows(metrics: any[]): string {
+  if (!metrics.length) {
+    return `<div class="rollout-query-empty">No health queries configured — analysis passes immediately.</div>`;
+  }
+  return `<div class="rollout-query-list">${metrics.map((metric) => {
+    const name = String(metric?.name ?? metric?.Name ?? "query");
+    const query = String(metric?.query ?? metric?.Query ?? "");
+    const deviation = metric?.maxDeviationRatio ?? metric?.MaxDeviationRatio;
+    const hardCap = metric?.hardCap ?? metric?.HardCap;
+    const minValue = metric?.minValue ?? metric?.MinValue;
+    const thresholds = [
+      deviation ? `max Δ ${deviation}x` : "",
+      hardCap ? `hard cap ${hardCap}` : "",
+      minValue ? `min ${minValue}` : "",
+    ].filter(Boolean).join(" · ");
+    return `<div class="rollout-query-row">
+      <div class="rollout-query-head">
+        <span class="rollout-query-name">${escapeHtml(name)}</span>
+        ${thresholds ? `<span class="rollout-query-threshold">${escapeHtml(thresholds)}</span>` : ""}
+      </div>
+      <code class="rollout-query-expr" title="${escapeAttr(query)}">${escapeHtml(truncate(query, 160))}</code>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function durationToNs(value: any): number {
+  if (typeof value === "number") return value;
+  const text = String(value ?? "").trim();
+  if (!text) return 0;
+  const match = text.match(/^(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)$/);
+  if (!match) return 0;
+  const amount = Number(match[1]);
+  const unit = match[2];
+  const scale: Record<string, number> = { ns: 1, us: 1e3, "µs": 1e3, ms: 1e6, s: 1e9, m: 6e10, h: 3.6e12 };
+  return amount * (scale[unit] ?? 0);
+}
+
+function formatDurationNs(ns: any): string {
+  const value = Number(ns);
+  if (!Number.isFinite(value) || value <= 0) return "—";
+  const seconds = value / 1e9;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const minutes = seconds / 60;
+  if (minutes < 60) return `${Math.round(minutes)}m`;
+  return `${Math.round(minutes / 60)}h`;
+}
+
+function shortRevision(value: any): string {
+  const text = String(value ?? "").trim();
+  if (!text) return "—";
+  return text.length > 28 ? `${text.slice(0, 12)}…${text.slice(-10)}` : text;
+}
+
+function renderRolloutHistoryTimeline(rollouts: any[]): string {
   const { minTime, paddedMaxTime, span } = buildRolloutTimeWindow(rollouts);
-
-  // Build per-intent lanes
   const laneMap = new Map<string, any[]>();
   for (const item of rollouts) {
     const lane = String(item.intent ?? "").trim() || "(unknown intent)";
@@ -1757,61 +2059,36 @@ function renderRollouts(): void {
       const bLatest = new Date(b.items[b.items.length - 1]?.createdAt ?? 0).getTime();
       return bLatest - aLatest;
     });
-
   const nowPct = pct(Date.now(), minTime, span);
   const axisTicks = makeRolloutAxisTicks(minTime, paddedMaxTime, 6);
-
-  // Chronological event stream (all rollouts sorted by time)
-  const allEvents = rollouts
-    .slice()
-    .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-  container.className = "rollout-view";
-  container.innerHTML = `
-    <div class="rollout-timeline-wrap">
-      <!-- Sticky shared axis header -->
-      <div class="rollout-axis-header">
-        <div class="rollout-axis-label-col"></div>
-        <div class="rollout-axis-track-col">
-          <div class="rollout-now-line" style="left:${nowPct}%" aria-hidden="true">
-            <span class="rollout-now-label">NOW</span>
-          </div>
-          <div class="rollout-axis-ticks" role="presentation">
-            ${axisTicks.map((tick) => `
-              <div class="rollout-axis-tick" style="left:${tick.left}%">
-                <span>${escapeHtml(tick.label)}</span>
-              </div>
-            `).join("")}
+  const allEvents = rollouts.slice().sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  return `
+    <section class="card rollout-history-section">
+      <div class="card-header">
+        <h2 class="card-title">Archived rollout timeline</h2>
+        <p class="muted text-[13px]">Per-intent deployment history — when each rollout deployed, what changed, and what recovered.</p>
+      </div>
+      <div class="rollout-timeline-wrap">
+        <div class="rollout-axis-header">
+          <div class="rollout-axis-label-col"></div>
+          <div class="rollout-axis-track-col">
+            <div class="rollout-now-line" style="left:${nowPct}%" aria-hidden="true"><span class="rollout-now-label">NOW</span></div>
+            <div class="rollout-axis-ticks" role="presentation">
+              ${axisTicks.map((tick) => `<div class="rollout-axis-tick" style="left:${tick.left}%"><span>${escapeHtml(tick.label)}</span></div>`).join("")}
+            </div>
           </div>
         </div>
+        <div class="rollout-lanes-body">${lanes.map((lane) => renderRolloutLane(lane, minTime, span)).join("")}</div>
       </div>
-
-      <!-- Per-intent lanes -->
-      <div class="rollout-lanes-body">
-        ${lanes.map((lane) => renderRolloutLane(lane, minTime, span)).join("")}
+      <div class="rollout-event-stream">
+        <div class="rollout-event-stream-header">
+          <span class="rollout-event-stream-title">Event stream</span>
+          <span class="rollout-event-stream-count">${allEvents.length} event${allEvents.length === 1 ? "" : "s"}</span>
+        </div>
+        <div class="rollout-event-list">${allEvents.map((item: any) => renderRolloutEventRow(item)).join("")}</div>
       </div>
-    </div>
-
-    <!-- Event stream -->
-    <div class="rollout-event-stream">
-      <div class="rollout-event-stream-header">
-        <span class="rollout-event-stream-title">Event stream</span>
-        <span class="rollout-event-stream-count">${allEvents.length} event${allEvents.length === 1 ? "" : "s"}</span>
-      </div>
-      <div class="rollout-event-list">
-        ${allEvents.map((item: any) => renderRolloutEventRow(item)).join("")}
-      </div>
-    </div>
+    </section>
   `;
-
-  container.querySelectorAll<HTMLElement>("[data-rollout-toggle]").forEach((button) => {
-    button.addEventListener("click", (event) => {
-      event.preventDefault();
-      const rolloutKey = button.dataset.rolloutToggle ?? "";
-      if (!rolloutKey) return;
-      toggleRolloutExpanded(rolloutKey);
-    });
-  });
 }
 
 // ── Rollout event row (event stream at the bottom) ─────────────────────────

@@ -526,6 +526,92 @@ func TestKubernetesComputeObserveExistingDiffInSync(t *testing.T) {
 	}
 }
 
+func TestKubernetesComputeRolloutDefersImageToController(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New()
+	backend := NewBackend()
+	reg := registry.New()
+	Register(reg, backend, secrets.NewStoreResolver(store))
+	runtime := &runtimepkg.Runtime{
+		QueuePath: paths.QueueDir("k8s"),
+		WorkerID:  "k8s-worker",
+		Store:     store,
+		Registry:  reg,
+		CanHandle: func(t *taskdomain.Task) bool { return t.Target.Cluster == "k8s-main" },
+	}
+
+	if err := backend.UpsertDeployment(ctx, Deployment{
+		Namespace: "monofs",
+		Name:      "k8s-compute-k8s-main-monofs-monofs-monofs-storage-router-a",
+		Hash:      "bootstrap-hash",
+		Replicas:  1,
+		Container: Container{Image: "monofs-router:old"},
+	}); err != nil {
+		t.Fatalf("seed deployment: %v", err)
+	}
+
+	run := func(op taskdomain.Operation, id string) taskdomain.TaskResult {
+		t.Helper()
+		task := taskdomain.Task{
+			APIVersion:   "guardian/v1alpha1",
+			Kind:         "Task",
+			TaskID:       id,
+			Partition:    "monofs",
+			Intent:       "monofs-storage",
+			Op:           op,
+			TargetPusher: "k8s",
+			Target:       targetdomain.Placement{Cluster: "k8s-main", Namespace: "monofs"},
+			Assets: []taskdomain.AbstractAsset{{
+				Type: "Compute",
+				Name: "router-a",
+				Properties: map[string]any{
+					"image": "monofs-router:new",
+				},
+				Rollout: map[string]any{"strategy": "rolling"},
+			}},
+		}
+		content, err := json.Marshal(task)
+		if err != nil {
+			t.Fatalf("marshal task: %v", err)
+		}
+		if _, err := store.UpsertFiles(ctx, guardianapi.MutationBatch{
+			Writes:  []guardianapi.PathWrite{{LogicalPath: paths.QueueTask("k8s", task.TaskID), Content: content}},
+			Context: guardianapi.MutationContext{PrincipalID: "guardiand"},
+		}); err != nil {
+			t.Fatalf("seed task: %v", err)
+		}
+		if err := runtime.ProcessPending(ctx); err != nil {
+			t.Fatalf("process task: %v", err)
+		}
+		raw, err := store.ReadFile(ctx, paths.QueueResult("k8s", task.TaskID))
+		if err != nil {
+			t.Fatalf("read result: %v", err)
+		}
+		var result taskdomain.TaskResult
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatalf("unmarshal result: %v", err)
+		}
+		return result
+	}
+
+	if result := run(taskdomain.OpDiff, "k8s-rollout-diff"); result.Status != taskdomain.ResultSucceeded {
+		t.Fatalf("diff result = %+v", result)
+	}
+	if result := run(taskdomain.OpApply, "k8s-rollout-apply"); result.Status != taskdomain.ResultSucceeded {
+		t.Fatalf("apply result = %+v", result)
+	}
+	if result := run(taskdomain.OpDiff, "k8s-rollout-rediff"); result.Status != taskdomain.ResultSucceeded || result.Drift == nil || result.Drift.Status != "InSync" {
+		t.Fatalf("second diff result = %+v", result)
+	}
+	deployment, ok, err := backend.GetDeployment(ctx, "monofs", "k8s-compute-k8s-main-monofs-monofs-monofs-storage-router-a")
+	if err != nil || !ok {
+		t.Fatalf("get deployment: %v ok=%t", err, ok)
+	}
+	if deployment.Container.Image != "monofs-router:old" {
+		t.Fatalf("pusher changed rollout-managed image to %q", deployment.Container.Image)
+	}
+}
+
 func TestKubernetesComputePayloadOverridesAndDrift(t *testing.T) {
 	ctx := context.Background()
 	store := memory.New()

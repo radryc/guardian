@@ -12,6 +12,9 @@ export interface AppState {
   rollouts: any;
   rolloutsLoading: boolean;
   rolloutsError: string;
+  rolloutExecutions: any[];
+  rolloutExecutionsLoading: boolean;
+  rolloutExecutionsError: string;
   catalog: any;
   topology: {
     zoom: number;
@@ -51,6 +54,9 @@ export function createState(): AppState {
     rollouts: null,
     rolloutsLoading: false,
     rolloutsError: "",
+    rolloutExecutions: [],
+    rolloutExecutionsLoading: false,
+    rolloutExecutionsError: "",
     catalog: null,
     topology: {
       zoom: 1,

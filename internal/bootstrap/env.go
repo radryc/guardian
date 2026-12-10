@@ -26,12 +26,17 @@ func ComputeEnv(cfg *Config) (Env, error) {
 	// on every `dev deploy`/`dev init` rotates the guardian/origin token but
 	// leaves the already-running storage pods on the old value, which makes
 	// every MonoFS client fail with "invalid token".
-	monofsToken := strings.TrimSpace(os.Getenv("MONOFS_TOKEN"))
-	if monofsToken == "" {
-		monofsToken = strings.TrimSpace(KubectlGetSecretData(cfg.Storage.Namespace, "monofs-secrets", "monofs-token"))
-	}
+	// Prefer the token already deployed on the cluster. A stale MONOFS_TOKEN
+	// in the caller's environment must not silently diverge from the running
+	// MonoFS router: Doctor and Guardian authenticate with the shared
+	// guardian-token, so a mismatch makes every Doctor query fail with
+	// "authz: invalid token".
+	monofsToken := strings.TrimSpace(KubectlGetSecretData(cfg.Storage.Namespace, "monofs-secrets", "monofs-token"))
 	if monofsToken == "" {
 		monofsToken = strings.TrimSpace(KubectlGetSecretData(cfg.Guardian.Namespace, "guardian-secrets", "monofs-token"))
+	}
+	if monofsToken == "" {
+		monofsToken = strings.TrimSpace(os.Getenv("MONOFS_TOKEN"))
 	}
 	if monofsToken == "" {
 		tok, err := generateToken(32)
@@ -112,6 +117,18 @@ func ComputeEnv(cfg *Config) (Env, error) {
 	env["GCP_READ_TOKEN_B64"] = b64(gcpReadToken)
 	env["K8S_READ_TOKEN_B64"] = b64(k8sReadToken)
 	env["MONOFS_ENCRYPTION_KEY_B64"] = b64(encKey)
+	pq, err := readPQSecrets()
+	if err != nil {
+		return nil, fmt.Errorf("read PQ secrets: %w", err)
+	}
+	env["STRATA_TLS_PQC"] = envOrDefault("STRATA_TLS_PQC", "preferred")
+	env["MONOFS_PQ_REQUIRE_COMMIT_SIG"] = envOrDefault("MONOFS_PQ_REQUIRE_COMMIT_SIG", "false")
+	env["MONOFS_PQ_KEM_KEY_B64"] = b64(string(pq.KEMKeyJSON))
+	env["MONOFS_PQ_KEM_PUBLIC_B64"] = b64(string(pq.KEMPublicJSON))
+	env["MONOFS_PQ_WRAPPED_DEK_B64_DATA"] = b64(string(pq.WrappedDEKB64))
+	env["MONOFS_PQ_VERIFIER_B64"] = b64(string(pq.VerifierJSON))
+	env["MONOFS_PQ_CLIENT_SIGNING_B64"] = b64(string(pq.SignerJSON))
+	env["MONOFS_PQ_CLIENT_PUBLIC_B64"] = b64(string(pq.PublicJSON))
 	env["MINIO_ACCESS_KEY_B64"] = b64(minioAK)
 	env["MINIO_SECRET_KEY_B64"] = b64(minioSK)
 	env["CLIENT_DISCOVERY_TOKEN_B64"] = b64(clientDiscoveryToken)
@@ -254,6 +271,13 @@ func ComputeEnv(cfg *Config) (Env, error) {
 	env["GUARDIAN_REPO_IMPORT_SHARDS"] = envOrDefault("GUARDIAN_REPO_IMPORT_SHARDS", "2")
 	env["GUARDIAN_REPO_IMPORT_LEASE"] = envOrDefault("GUARDIAN_REPO_IMPORT_LEASE", "true")
 	env["GUARDIAN_REPO_IMPORT_LEASE_NAME"] = envOrDefault("GUARDIAN_REPO_IMPORT_LEASE_NAME", "guardian-repo-import")
+	env["GUARDIAN_ROLLOUT_ENABLED"] = envOrDefault("GUARDIAN_ROLLOUT_ENABLED", "false")
+	env["GUARDIAN_ROLLOUT_INTERVAL"] = envOrDefault("GUARDIAN_ROLLOUT_INTERVAL", "15s")
+	env["GUARDIAN_ROLLOUT_LEASE"] = envOrDefault("GUARDIAN_ROLLOUT_LEASE", "true")
+	env["GUARDIAN_ROLLOUT_LEASE_NAME"] = envOrDefault("GUARDIAN_ROLLOUT_LEASE_NAME", "guardian-rollout")
+	env["GUARDIAN_ROLLOUT_DOCTOR_QUERY_URL"] = envOrDefault("GUARDIAN_ROLLOUT_DOCTOR_QUERY_URL", "")
+	env["GUARDIAN_ROLLOUT_API_TOKEN"] = envOrDefault("GUARDIAN_ROLLOUT_API_TOKEN", "")
+	env["DOCTOR_QUERY_TOKEN"] = envOrDefault("DOCTOR_QUERY_TOKEN", "")
 	env["GUARDIAN_CLIENT_DISCOVERY_TOKEN"] = clientDiscoveryToken
 	env["GUARDIAN_IMAGE_BUILD_REGISTRY"] = cfg.Guardian.ImageBuild.Registry
 	env["GUARDIAN_KANIKO_REGISTRY_MIRROR"] = cfg.Guardian.ImageBuild.KanikoMirror
@@ -927,6 +951,9 @@ func LoadOrGenerateEncryptionKey() (string, error) {
 // Otherwise the writer and "release run --partition shared" disagree and the
 // published shared secret stays stale.
 func sharedSecretsDir() string {
+	if dir := strings.TrimSpace(os.Getenv("STRATA_SHARED_SECRETS_DIR")); dir != "" {
+		return dir
+	}
 	root := findRoot()
 	if _, err := os.Stat(filepath.Join(root, "partitions", "shared")); err == nil {
 		return filepath.Join(root, "partitions", "shared", "secrets")
@@ -973,6 +1000,9 @@ func WriteSharedPartitionSecrets(key, token string) error {
 	if key != "" {
 		if err := os.WriteFile(filepath.Join(dir, "encryption-key"), []byte(key+"\n"), 0644); err != nil {
 			return fmt.Errorf("write shared encryption-key: %w", err)
+		}
+		if _, err := EnsurePQSecrets(key); err != nil {
+			return fmt.Errorf("write shared PQ secrets: %w", err)
 		}
 	}
 	if token != "" {

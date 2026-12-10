@@ -283,19 +283,30 @@ function renderSetPage(): void {
     const binding = repo.bindings?.find((candidate) => candidate.partition === name) ?? (repo.partition === name ? { partition: name, path: repo.path } : undefined);
     const native = repo.sourceType === "native";
     const path = native ? `/partitions/${name}` : binding?.path || `/partitions/${name}/payloads/aws`;
-    return `<tr>
-      <td><div class="app-name">${escapeHtml(name)}</div><div class="repo-sub">${native ? "native source" : "assigned repo"}</div></td>
-      <td><span class="status-dot status-dot-${escapeAttr(partitionDot(summary))}"></span> <span class="status-text">${escapeHtml(summary?.displayStatus ?? summary?.health ?? "Unknown")}</span></td>
-      <td class="source-cell">
-        ${native ? `<span class="mono">Native platform</span>` : `<span class="mono">${escapeHtml(repo.name)}</span>`}
-        <div class="path-cell">${escapeHtml(path)}</div>
-      </td>
-      <td>${native ? `<span class="assign-ok">Native ✓</span>` : platformSet ? `<span class="assign-none">Native</span>` : `<span class="assign-ok">Assigned ✓</span>`}</td>
-      <td><div class="set-row-actions">
-        <button class="btn-secondary" style="padding:2px 8px;font-size:10px;" data-set-partition="${escapeAttr(name)}">Open →</button>
-        ${set.id === "ungrouped" ? "" : `<button class="btn-ghost" style="padding:2px 8px;font-size:10px;" data-set-remove="${escapeAttr(name)}">Unassign</button>`}
-      </div></td>
-    </tr>`;
+    const health = summary?.health ?? "neutral";
+    return `<div class="set-app-row set-app-${escapeAttr(health)}" data-set-app="${escapeAttr(name)}">
+      <div class="set-app-main">
+        <div class="set-app-head">
+          <span class="set-app-name">${escapeHtml(name)}</span>
+          <span class="set-app-status"><span class="status-dot status-dot-${escapeAttr(partitionDot(summary))}"></span> ${escapeHtml(summary?.displayStatus ?? summary?.health ?? "Unknown")}</span>
+        </div>
+        <div class="set-app-sub">
+          <span class="set-app-source">${native ? "Native platform" : escapeHtml(repo.name)}</span>
+          <span class="set-app-path mono">${escapeHtml(path)}</span>
+        </div>
+        <div class="set-app-tags">
+          ${renderRolloutBadges(summary)}
+          ${renderHealthChecks(summary)}
+        </div>
+      </div>
+      <div class="set-app-right">
+        <span class="${native ? "assign-ok" : platformSet ? "assign-none" : "assign-ok"}">${native ? "Native ✓" : platformSet ? "Native" : "Assigned ✓"}</span>
+        <div class="set-row-actions">
+          <button class="btn-secondary" style="padding:2px 8px;font-size:10px;" data-set-partition="${escapeAttr(name)}">Open →</button>
+          ${set.id === "ungrouped" ? "" : `<button class="btn-ghost" style="padding:2px 8px;font-size:10px;" data-set-remove="${escapeAttr(name)}">Unassign</button>`}
+        </div>
+      </div>
+    </div>`;
   }).join("");
   const childCards = children.map((child) => `<button class="subset-card" data-open-set="${escapeAttr(child.id)}">
     <div class="name">${escapeHtml(child.name)}</div>
@@ -341,7 +352,7 @@ function renderSetPage(): void {
           ${children.length ? `<section class="card"><div class="card-header"><h2 class="card-title">Subsets</h2></div><div class="subset-grid">${childCards}</div></section>` : ""}
           <section class="card">
             <div class="card-header"><div class="flex items-center gap-2"><h2 class="card-title">Partitions</h2><span class="pill">${partitions.length}</span></div><p class="muted">Only partitions in this set are listed here.</p></div>
-            ${visible.length ? `<div class="set-table-wrap"><table class="table"><thead><tr><th>Application</th><th>Status</th><th>Source / MonoFS path</th><th>Assignment</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state">${children.length ? "No direct partitions. Open a subset to see its partitions." : set.id === "ungrouped" ? "No ungrouped partitions." : `This set has no partitions yet. <button class="btn-secondary" data-set-action="add">Add partitions</button>`}</div>`}
+            ${visible.length ? `<div class="set-app-list">${rows}</div>` : `<div class="empty-state">${children.length ? "No direct partitions. Open a subset to see its partitions." : set.id === "ungrouped" ? "No ungrouped partitions." : `This set has no partitions yet. <button class="btn-secondary" data-set-action="add">Add partitions</button>`}</div>`}
             ${partitions.length > visible.length ? `<div class="set-table-more">Showing 1–${visible.length} of ${partitions.length}. Use the set picker to search.</div>` : ""}
           </section>
         </div>
@@ -397,6 +408,32 @@ function ungroupedSet(): SetRecord {
 function currentSet(): SetRecord | undefined {
   const id = opts.getSelectedSet();
   return id === "ungrouped" ? ungroupedSet() : sets.find((set) => set.id === id);
+}
+
+function rolloutLabel(value: string): string {
+  const key = String(value ?? "").trim().toLowerCase();
+  if (key === "bluegreen") return "Blue / Green";
+  if (key === "canary") return "Canary";
+  if (key === "rolling") return "Rolling";
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : "Rollout";
+}
+
+function renderRolloutBadges(summary: any): string {
+  const strategies: string[] = Array.isArray(summary?.rolloutStrategies) ? summary.rolloutStrategies : [];
+  if (!strategies.length) {
+    return `<span class="set-app-tag set-app-tag-muted">No rollout</span>`;
+  }
+  return strategies.map((strategy) => {
+    const key = String(strategy ?? "").trim().toLowerCase();
+    return `<span class="rollout-badge rollout-badge-${escapeAttr(key)}" title="Progressive delivery strategy">${escapeHtml(rolloutLabel(strategy))}</span>`;
+  }).join("");
+}
+
+function renderHealthChecks(summary: any): string {
+  const checks: string[] = Array.isArray(summary?.rolloutHealthChecks) ? summary.rolloutHealthChecks : [];
+  if (!checks.length) return "";
+  const label = checks.length === 1 ? "1 health query" : `${checks.length} health queries`;
+  return `<span class="set-app-tag set-app-tag-query" title="${escapeAttr(checks.join(", "))}">${escapeHtml(label)}</span>`;
 }
 
 function overviewPartition(name: string): any {

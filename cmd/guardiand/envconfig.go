@@ -106,6 +106,25 @@ func applyGuardianEnvConfig(cfg *config.Config) {
 			cfg.Guardian.ReconcileMinRateLimit = rps
 		}
 	}
+	if value := strings.TrimSpace(os.Getenv("GUARDIAN_ROLLOUT_ENABLED")); value != "" {
+		if enabled, err := strconv.ParseBool(value); err == nil {
+			cfg.Guardian.RolloutEnabled = enabled
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("GUARDIAN_ROLLOUT_INTERVAL")); value != "" {
+		cfg.Guardian.RolloutInterval = value
+	}
+	if value := strings.TrimSpace(os.Getenv("GUARDIAN_ROLLOUT_LEASE")); value != "" {
+		if enabled, err := strconv.ParseBool(value); err == nil {
+			cfg.Guardian.RolloutLease = enabled
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("GUARDIAN_ROLLOUT_LEASE_NAME")); value != "" {
+		cfg.Guardian.RolloutLeaseName = value
+	}
+	if value := strings.TrimSpace(os.Getenv("GUARDIAN_ROLLOUT_DOCTOR_QUERY_URL")); value != "" {
+		cfg.Guardian.RolloutDoctorQueryURL = value
+	}
 }
 
 // parseGuardianPushers parses "name:queueDir,name2:queueDir2". Entries without

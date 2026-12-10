@@ -286,6 +286,10 @@ func monoFSTransportCredentials() (credentials.TransportCredentials, error) {
 		if err != nil {
 			return nil, fmt.Errorf("monofs: configure STRATA TLS: %w", err)
 		}
+		tlsCfg, err = tlsxutil.ApplyPQ(tlsCfg)
+		if err != nil {
+			return nil, fmt.Errorf("monofs: configure PQ TLS: %w", err)
+		}
 		return credentials.NewTLS(tlsCfg), nil
 	}
 
@@ -321,6 +325,10 @@ func monoFSTransportCredentials() (credentials.TransportCredentials, error) {
 			return nil, fmt.Errorf("monofs: load TLS client certificate: %w", err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{cert}
+	}
+	tlsConfig, err = tlsxutil.ApplyPQ(tlsConfig)
+	if err != nil {
+		return nil, fmt.Errorf("monofs: configure PQ TLS: %w", err)
 	}
 	return credentials.NewTLS(tlsConfig), nil
 }

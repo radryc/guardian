@@ -75,10 +75,16 @@ func injectMTLSTarget(ctx context.Context, target mtlsTarget, dryRun bool) error
 					}},
 					"containers": []map[string]any{{
 						"name": target.Container,
-						"env": []map[string]any{{
-							"name":  "STRATA_TLS_MODE",
-							"value": "optional",
-						}},
+						"env": []map[string]any{
+							{
+								"name":  "STRATA_TLS_MODE",
+								"value": "optional",
+							},
+							{
+								"name":  "STRATA_TLS_PQC",
+								"value": envOrDefault("STRATA_TLS_PQC", "preferred"),
+							},
+						},
 						"volumeMounts": []map[string]any{{
 							"name":      "strata-tls",
 							"mountPath": "/var/run/secrets/strata-tls",

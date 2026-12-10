@@ -596,6 +596,11 @@ func main() {
 				}()
 			}
 		}
+		rolloutAPIToken := strings.TrimSpace(os.Getenv("GUARDIAN_ROLLOUT_API_TOKEN"))
+		if rolloutAPIToken == "" {
+			rolloutAPIToken = strings.TrimSpace(os.Getenv("GUARDIAN_ACCESS_POLICY_TOKEN"))
+		}
+		uiHandler = withRolloutServiceToken(uiHandler, uiServer, rolloutAPIToken)
 		httpServer := &http.Server{
 			Addr:              cfg.Guardian.UIListenAddress,
 			Handler:           otelhttp.NewHandler(uiHandler, "guardian.ui"),
@@ -644,6 +649,11 @@ func main() {
 	}
 
 	run("reconciler", recon.Run)
+	if cfg.Guardian.RolloutEnabled {
+		run("rollout", func(ctx context.Context) error {
+			return runRolloutWorker(ctx, cfg, store)
+		})
+	}
 	observedCollector := newObservedCollector(cfg, store, dispatcher)
 	if observedCollector != nil {
 		run("observed-collector", observedCollector.Run)

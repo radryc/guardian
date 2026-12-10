@@ -148,6 +148,19 @@ type GuardianConfig struct {
 	// ReconcileMinRateLimit is the adaptive floor in partitions per second.
 	// Zero defaults to ReconcileRateLimit/10 (minimum 0.1).
 	ReconcileMinRateLimit float64 `yaml:"reconcileMinRateLimit"`
+	// RolloutEnabled runs the automatic progressive-delivery worker inside
+	// guardiand. It watches partition intents for asset image changes and
+	// drives the configured traffic controller.
+	RolloutEnabled bool `yaml:"rolloutEnabled"`
+	// RolloutInterval is how often the worker reconciles active rollouts.
+	RolloutInterval string `yaml:"rolloutInterval"`
+	// RolloutLease enables a Kubernetes Lease so only one guardiand replica
+	// advances rollout state at a time.
+	RolloutLease bool `yaml:"rolloutLease"`
+	// RolloutLeaseName is the Lease name prefix.
+	RolloutLeaseName string `yaml:"rolloutLeaseName"`
+	// RolloutDoctorQueryURL is the Doctor query API used by the analyzer.
+	RolloutDoctorQueryURL string `yaml:"rolloutDoctorQueryURL"`
 }
 
 type ComplianceConfig struct {
@@ -235,6 +248,10 @@ func Default() *Config {
 			RepoImportLease:      true,
 			RepoImportLeaseName:  "guardian-repo-import",
 			ReconcileAdaptive:    true,
+			RolloutEnabled:       false,
+			RolloutInterval:      "15s",
+			RolloutLease:         true,
+			RolloutLeaseName:     "guardian-rollout",
 		},
 		Compliance: ComplianceConfig{},
 		Pushers: []PusherConfig{{
