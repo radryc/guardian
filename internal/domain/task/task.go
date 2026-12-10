@@ -46,6 +46,9 @@ type AbstractAsset struct {
 	DependsOn  []string          `json:"dependsOn,omitempty"`
 	Payload    map[string]string `json:"payload,omitempty"`
 	Properties map[string]any    `json:"properties,omitempty"`
+	// Rollout carries the asset's progressive-delivery policy so the pusher
+	// can leave image changes to the rollout controller.
+	Rollout map[string]any `json:"rollout,omitempty"`
 }
 
 type ClaimFile struct {

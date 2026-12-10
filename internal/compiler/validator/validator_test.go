@@ -675,3 +675,36 @@ func TestValidateIntentStrictNativeAWSRejectsExperimentalAssets(t *testing.T) {
 		t.Fatalf("strict=false rejected asset: %v", err)
 	}
 }
+
+func TestValidateRollout(t *testing.T) {
+	asset := intentdomain.AssetSpec{Name: "app", Type: assetdomain.TypeCompute}
+	asset.Rollout = map[string]any{
+		"strategy": "canary",
+		"traffic":  map[string]any{"controller": "envoy-gateway"},
+		"canary":   map[string]any{"steps": []any{}},
+	}
+	if err := validateRollout(asset); err != nil {
+		t.Fatalf("valid canary rollout rejected: %v", err)
+	}
+
+	asset.Rollout["strategy"] = "blueGreen"
+	if err := validateRollout(asset); err == nil {
+		t.Fatal("expected missing blueGreen block to fail")
+	}
+	asset.Rollout["blueGreen"] = map[string]any{}
+	if err := validateRollout(asset); err != nil {
+		t.Fatalf("valid blueGreen rollout rejected: %v", err)
+	}
+
+	asset.Rollout["strategy"] = "rolling"
+	asset.Rollout["rolling"] = map[string]any{}
+	delete(asset.Rollout, "traffic")
+	if err := validateRollout(asset); err != nil {
+		t.Fatalf("rolling without traffic controller rejected: %v", err)
+	}
+
+	asset.Rollout["strategy"] = "sometimes"
+	if err := validateRollout(asset); err == nil {
+		t.Fatal("expected invalid strategy to fail")
+	}
+}

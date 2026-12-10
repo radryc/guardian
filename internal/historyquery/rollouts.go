@@ -59,7 +59,7 @@ func LoadPartitionRollouts(ctx context.Context, store guardianapi.ReadStore, par
 	}
 	rollouts := make([]RolloutRecord, 0)
 	for _, intentName := range intentNames {
-		archives, err := loadArchivedRollouts(ctx, store, partitionName, intentName)
+		archives, err := loadArchivedRollouts(ctx, store, partitionName, intentName, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -99,8 +99,8 @@ func LoadPartitionRollouts(ctx context.Context, store guardianapi.ReadStore, par
 	return rollouts, nil
 }
 
-func loadArchivedRollouts(ctx context.Context, store guardianapi.ReadStore, partitionName, intentName string) ([]archivedRollout, error) {
-	records, err := LoadDeploymentRecords(ctx, store, partitionName, intentName, DeploymentFilter{})
+func loadArchivedRollouts(ctx context.Context, store guardianapi.ReadStore, partitionName, intentName string, filter DeploymentFilter) ([]archivedRollout, error) {
+	records, err := LoadDeploymentRecords(ctx, store, partitionName, intentName, filter)
 	if err != nil {
 		return nil, err
 	}

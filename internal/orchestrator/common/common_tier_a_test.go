@@ -389,3 +389,22 @@ func TestScanPartitionRuntimeIntentReadError(t *testing.T) {
 		t.Fatal("LoadPartitionRuntime() error = nil, want read error")
 	}
 }
+
+func TestBuildTaskFromExistingPreservesRollout(t *testing.T) {
+	current := &taskdomain.Task{
+		TaskID: "task-1",
+		Assets: []taskdomain.AbstractAsset{{
+			Type:       "Compute",
+			Name:       "checkout",
+			Properties: map[string]any{"image": "example:v2"},
+			Rollout:    map[string]any{"strategy": "canary"},
+		}},
+	}
+	next := BuildTaskFromExisting(current, taskdomain.OpApply)
+	if next == nil || len(next.Assets) != 1 {
+		t.Fatalf("next = %+v", next)
+	}
+	if next.Assets[0].Rollout == nil || next.Assets[0].Rollout["strategy"] != "canary" {
+		t.Fatalf("rollout was not preserved: %+v", next.Assets[0].Rollout)
+	}
+}

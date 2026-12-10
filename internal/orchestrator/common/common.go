@@ -255,6 +255,7 @@ func BuildTaskFromManifest(intentState *statedomain.IntentState, manifestContent
 			DependsOn:  filteredDeps,
 			Payload:    copyStringMap(asset.Payload),
 			Properties: resolved,
+			Rollout:    copyAnyMap(asset.Rollout),
 		}
 	}
 	order, err := graph.TopologicalSort()
@@ -351,6 +352,7 @@ func cloneAssets(in []taskdomain.AbstractAsset) []taskdomain.AbstractAsset {
 			DependsOn:  append([]string(nil), asset.DependsOn...),
 			Payload:    copyStringMap(asset.Payload),
 			Properties: copyAnyMap(asset.Properties),
+			Rollout:    copyAnyMap(asset.Rollout),
 		})
 	}
 	return out

@@ -118,6 +118,11 @@ func devDeployCommand() *command.Command {
 				if err := bootstrap.WriteSharedPartitionSecrets(key, string(token)); err != nil {
 					fmt.Fprintf(os.Stderr, "  WARNING: shared partition secrets sync failed: %v\n", err)
 				}
+				// Re-read the environment so the rendered templates carry the
+				// freshly generated PQ key bundle.
+				if fresh, freshErr := bootstrap.ComputeEnv(cfg); freshErr == nil {
+					env = fresh
+				}
 			}
 
 			storageDir, guardianDir := bootstrap.TemplateDirs()
@@ -253,6 +258,11 @@ func devInitCommand() *command.Command {
 				token, _ := base64.StdEncoding.DecodeString(tokenB64)
 				if err := bootstrap.WriteSharedPartitionSecrets(key, string(token)); err != nil {
 					fmt.Fprintf(os.Stderr, "  WARNING: shared partition secrets sync failed: %v\n", err)
+				}
+				// Re-read the environment so the rendered templates carry the
+				// freshly generated PQ key bundle.
+				if fresh, freshErr := bootstrap.ComputeEnv(cfg); freshErr == nil {
+					env = fresh
 				}
 			}
 

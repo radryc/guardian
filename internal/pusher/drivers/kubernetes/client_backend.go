@@ -72,6 +72,19 @@ func NewClientBackend(kubeconfig, contextName string) (*ClientBackend, error) {
 	}, nil
 }
 
+// NewDynamicClient builds a dynamic client using the same kubeconfig/context
+// resolution as the Kubernetes backend. It is used by the rollout CLI to
+// update Envoy Gateway route weights without a Guardian server.
+func NewDynamicClient(kubeconfig, contextName string) (dynamic.Interface, error) {
+	cfg, err := loadRESTConfig(kubeconfig, contextName)
+	if err != nil {
+		return nil, err
+	}
+	cfg.QPS = 50
+	cfg.Burst = 100
+	return dynamic.NewForConfig(cfg)
+}
+
 func loadRESTConfig(kubeconfig, contextName string) (*rest.Config, error) {
 	overrides := &clientcmd.ConfigOverrides{CurrentContext: contextName}
 	if strings.TrimSpace(kubeconfig) != "" {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/radryc/monofs/pkg/pqtls"
 	"github.com/radryc/tlsx"
 )
 
@@ -185,6 +186,10 @@ func ServerTLSConfig(legacy LegacyServer) (*tls.Config, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	tlsCfg, err = ApplyPQ(tlsCfg)
+	if err != nil {
+		return nil, false, err
+	}
 	return tlsCfg, true, nil
 }
 
@@ -198,7 +203,18 @@ func ClientTLSConfig(legacy LegacyClient) (*tls.Config, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	tlsCfg, err = ApplyPQ(tlsCfg)
+	if err != nil {
+		return nil, false, err
+	}
 	return tlsCfg, true, nil
+}
+
+// ApplyPQ applies the shared STRATA_TLS_PQC policy to a TLS config built
+// directly from tlsx. Callers that use ServerTLSConfig/ClientTLSConfig do not
+// need it.
+func ApplyPQ(cfg *tls.Config) (*tls.Config, error) {
+	return pqtls.Apply(cfg)
 }
 
 // HTTPClient builds an *http.Client for outbound connections to Strata

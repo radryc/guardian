@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -404,7 +405,7 @@ func (d *ComputeDriver) Check(ctx context.Context, in registry.AssetInput) error
 	// on it would prevent APPLY from ever running and deadlock the reconcile
 	// loop. Only fail when the crashing deployment is the desired revision
 	// (i.e. steady state), otherwise let the rollout proceed.
-	if desired, hashErr := desiredComputeHash(ctx, in, spec); hashErr != nil {
+	if desired, hashErr := d.desiredComputeHash(ctx, in, spec); hashErr != nil {
 		return hashErr
 	} else if deployment.Hash != "" && deployment.Hash != desired {
 		return nil
@@ -416,12 +417,16 @@ func (d *ComputeDriver) Check(ctx context.Context, in registry.AssetInput) error
 	return fmt.Errorf("deployment %s has pods in %s", deployment.Name, reason)
 }
 
-func desiredComputeHash(ctx context.Context, in registry.AssetInput, spec *assetdefs.ComputeSpec) (string, error) {
+func (d *ComputeDriver) desiredComputeHash(ctx context.Context, in registry.AssetInput, spec *assetdefs.ComputeSpec) (string, error) {
 	payload, err := loadWorkloadPayload(ctx, in)
 	if err != nil {
 		return "", err
 	}
-	return hashWithPayload(computeHash(in, spec), payload), nil
+	env, err := driverutil.ResolveEnv(ctx, d.resolver, spec.Env)
+	if err != nil {
+		return "", err
+	}
+	return hashWithPayload(computeHash(in, spec, env), payload), nil
 }
 
 func (d *ComputeDriver) ObserveState(ctx context.Context, in registry.AssetInput) (*taskdomain.HealthObservation, *taskdomain.ApplyReadiness, error) {
@@ -452,7 +457,6 @@ func (d *ComputeDriver) Diff(ctx context.Context, in registry.AssetInput) (taskd
 	if err != nil {
 		return taskdomain.DriftReport{}, err
 	}
-	hash := hashWithPayload(computeHash(in, spec), payload)
 	deploymentName := computeDeploymentName(in, spec)
 	serviceName := computeServiceName(in, spec)
 	deployment, ok, err := d.backend.GetDeployment(ctx, namespace(in), deploymentName)
@@ -475,6 +479,17 @@ func (d *ComputeDriver) Diff(ctx context.Context, in registry.AssetInput) (taskd
 		}
 		return inSyncDrift(in.Asset.Name, "kubernetes compute is in sync"), nil
 	}
+	if in.Asset.Rollout != nil && ok {
+		// The rollout controller owns the image revision. Compare/apply every
+		// other field against the current image so env/config changes still
+		// reach the baseline Deployment.
+		spec.Image = deployment.Container.Image
+	}
+	env, err := driverutil.ResolveEnv(ctx, d.resolver, spec.Env)
+	if err != nil {
+		return taskdomain.DriftReport{}, err
+	}
+	hash := hashWithPayload(computeHash(in, spec, env), payload)
 	replicas := max(1, driverutil.IntValue(spec.Replicas, 1))
 	if payload.Replicas != nil && *payload.Replicas > 0 {
 		replicas = *payload.Replicas
@@ -527,15 +542,23 @@ func (d *ComputeDriver) Apply(ctx context.Context, in registry.AssetInput) (regi
 		}
 		return registry.AssetResult{Outputs: outputs}, nil
 	}
+	if in.Asset.Rollout != nil {
+		// Bootstrapping a new baseline uses the desired image. Once it exists,
+		// keep the running image and let the rollout controller promote the
+		// requested revision after ACA.
+		if existing, ok, err := d.backend.GetDeployment(ctx, namespace(in), computeDeploymentName(in, spec)); err == nil && ok {
+			spec.Image = existing.Container.Image
+		}
+	}
 	payload, err := loadWorkloadPayload(ctx, in)
 	if err != nil {
 		return registry.AssetResult{}, err
 	}
-	hash := hashWithPayload(computeHash(in, spec), payload)
 	env, err := driverutil.ResolveEnv(ctx, d.resolver, spec.Env)
 	if err != nil {
 		return registry.AssetResult{}, err
 	}
+	hash := hashWithPayload(computeHash(in, spec, env), payload)
 	container, err := buildComputeContainer(ctx, in, d.resolver, spec)
 	if err != nil {
 		return registry.AssetResult{}, err
@@ -616,10 +639,19 @@ func (d *ComputeDriver) Destroy(ctx context.Context, in registry.AssetInput) err
 	if err != nil {
 		return err
 	}
+	deploymentName := computeDeploymentName(in, spec)
+	if in.Asset.Rollout != nil {
+		// Reap any sibling tracks created by the rollout controller. The
+		// baseline is handled below (or left alone for observeExisting).
+		for _, track := range []string{"canary", "green"} {
+			_ = d.backend.DeleteDeployment(ctx, namespace(in), deploymentName+"-"+track)
+			_ = d.backend.DeleteService(ctx, namespace(in), in.Asset.Name+"-"+track)
+		}
+	}
 	if spec.ObserveExisting {
 		return nil
 	}
-	if err := d.backend.DeleteDeployment(ctx, namespace(in), computeDeploymentName(in, spec)); err != nil {
+	if err := d.backend.DeleteDeployment(ctx, namespace(in), deploymentName); err != nil {
 		return err
 	}
 	return d.backend.DeleteService(ctx, namespace(in), computeServiceName(in, spec))
@@ -1537,8 +1569,8 @@ func observabilityEnvOnly(spec *assetdefs.ObservabilitySpec) bool {
 	}
 }
 
-func computeHash(in registry.AssetInput, spec *assetdefs.ComputeSpec) string {
-	refs := make([]string, 0, len(spec.VolumeMounts)+len(spec.ConfigMounts)+len(spec.SecretMounts)+len(spec.Networks))
+func computeHash(in registry.AssetInput, spec *assetdefs.ComputeSpec, resolvedEnv map[string]string) string {
+	refs := make([]string, 0, len(spec.VolumeMounts)+len(spec.ConfigMounts)+len(spec.SecretMounts)+len(spec.Networks)+len(resolvedEnv))
 	for _, mount := range spec.VolumeMounts {
 		refs = append(refs, mount.Volume)
 	}
@@ -1549,6 +1581,15 @@ func computeHash(in registry.AssetInput, spec *assetdefs.ComputeSpec) string {
 		refs = append(refs, mount.Secret+"|"+mount.Path+"|"+mount.File)
 	}
 	refs = append(refs, spec.Networks...)
+	// Include resolved env values so rotating a secret triggers a redeploy.
+	keys := make([]string, 0, len(resolvedEnv))
+	for key := range resolvedEnv {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		refs = append(refs, "env:"+key+"="+resolvedEnv[key])
+	}
 	return driverutil.CompositeHash(in, refs...)
 }
 

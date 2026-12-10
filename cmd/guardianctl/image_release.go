@@ -39,6 +39,19 @@ func imageReleaseCommand() *command.Command {
 func imageReleaseOne(ctx context.Context, dir, registry string, dryRun bool) error {
 	fmt.Fprintf(os.Stderr, "=== building images in %s ===\n", dir)
 
+	// Decide from the intent manifests, not .state/images.json: a partition
+	// with no ImageBuild assets (for example lb-edge, which only references
+	// prebuilt images) can still carry a stale state file from an earlier
+	// bootstrap. Pushing that state would target another partition's images.
+	assets, err := loadImageBuildAssets(dir)
+	if err != nil {
+		return fmt.Errorf("load image build assets: %w", err)
+	}
+	if len(assets) == 0 {
+		fmt.Fprintf(os.Stderr, "=== no buildable ImageBuild assets in %s — nothing to push or stamp ===\n", dir)
+		return nil
+	}
+
 	tag := resolveDevTag(ctx)
 	if err := buildImages(ctx, dir, dryRun, tag); err != nil {
 		return fmt.Errorf("build: %w", err)

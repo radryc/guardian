@@ -32,6 +32,7 @@ var tlsEnvKeys = []string{
 	"STRATA_TLS_REQUIRE_CLIENT_CERT",
 	"STRATA_TLS_ALLOWED_SPIFFE_IDS",
 	"STRATA_TLS_EXPECTED_SPIFFE_IDS",
+	"STRATA_TLS_PQC",
 }
 
 func clearTLSEnv(t *testing.T) {
@@ -358,5 +359,105 @@ func TestExpectedSPIFFEIDEnforced(t *testing.T) {
 	_, err = bad.Get("https://" + addr + "/")
 	if err == nil || !strings.Contains(err.Error(), "SPIFFE") {
 		t.Fatalf("expected SPIFFE allowlist rejection, got %v", err)
+	}
+}
+
+func TestServerTLSConfigAppliesRequiredPQ(t *testing.T) {
+	bundle := generatePKI(t)
+	server := bundle.Services["guardian"]
+	applyRequiredEnv(t, bundle)
+	t.Setenv("STRATA_TLS_CERT_FILE", server.CertFile)
+	t.Setenv("STRATA_TLS_KEY_FILE", server.KeyFile)
+	t.Setenv("STRATA_TLS_PQC", "required")
+
+	cfg, enabled, err := ServerTLSConfig(LegacyServer{})
+	if err != nil {
+		t.Fatalf("ServerTLSConfig: %v", err)
+	}
+	if !enabled || cfg == nil {
+		t.Fatal("expected TLS to be enabled")
+	}
+	if cfg.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("MinVersion = %x, want TLS 1.3", cfg.MinVersion)
+	}
+	if len(cfg.CurvePreferences) == 0 || cfg.CurvePreferences[0] != tls.X25519MLKEM768 {
+		t.Fatalf("CurvePreferences = %v, want X25519MLKEM768 first", cfg.CurvePreferences)
+	}
+	for _, curve := range cfg.CurvePreferences {
+		if curve == tls.X25519 || curve == tls.CurveP256 {
+			t.Fatalf("required PQ kept classical curve %v", curve)
+		}
+	}
+}
+
+func TestClientTLSConfigAppliesPQPolicyOff(t *testing.T) {
+	bundle := generatePKI(t)
+	server := bundle.Services["guardian"]
+	applyRequiredEnv(t, bundle)
+	t.Setenv("STRATA_TLS_CERT_FILE", server.CertFile)
+	t.Setenv("STRATA_TLS_KEY_FILE", server.KeyFile)
+	t.Setenv("STRATA_TLS_PQC", "off")
+
+	cfg, enabled, err := ClientTLSConfig(LegacyClient{})
+	if err != nil {
+		t.Fatalf("ClientTLSConfig: %v", err)
+	}
+	if !enabled || cfg == nil {
+		t.Fatal("expected TLS to be enabled")
+	}
+	if cfg.MinVersion == tls.VersionTLS13 && len(cfg.CurvePreferences) > 0 && cfg.CurvePreferences[0] == tls.X25519MLKEM768 {
+		t.Fatal("STRATA_TLS_PQC=off must not force PQ curves")
+	}
+}
+
+func TestPQHandshakeNegotiatesMLKEM(t *testing.T) {
+	bundle := generatePKI(t)
+	server := bundle.Services["guardian"]
+	clearTLSEnv(t)
+	t.Setenv("STRATA_TLS_MODE", "required")
+	t.Setenv("STRATA_TLS_PQC", "required")
+
+	serverCfg, err := tlsx.NewServerTLSConfig(tlsx.ServerConfig{
+		CertFile: server.CertFile,
+		KeyFile:  server.KeyFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCfg, err = ApplyPQ(serverCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCfg, err := tlsx.NewClientTLSConfig(tlsx.ClientConfig{
+		CAFile:     bundle.CAFile,
+		ServerName: "localhost",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCfg, err = ApplyPQ(clientCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	srv := tls.Server(serverConn, serverCfg)
+	cli := tls.Client(clientConn, clientCfg)
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- srv.Handshake() }()
+	if err := cli.Handshake(); err != nil {
+		t.Fatalf("client handshake: %v", err)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatalf("server handshake: %v", err)
+	}
+	state := cli.ConnectionState()
+	if state.Version != tls.VersionTLS13 {
+		t.Fatalf("negotiated version = %x, want TLS 1.3", state.Version)
+	}
+	if state.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("negotiated curve = %v, want X25519MLKEM768", state.CurveID)
 	}
 }

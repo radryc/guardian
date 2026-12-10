@@ -174,16 +174,6 @@
 
       <!-- Overview panel -->
       <section id="overviewPanel" class="panel active px-6 py-5 space-y-5">
-        <section id="assignmentCard" class="card hidden">
-          <div class="card-header assignment-card-header">
-            <div>
-              <h2 class="card-title">Source &amp; targets</h2>
-              <p class="muted text-[13px]">Where the desired state comes from, and where it is applied.</p>
-            </div>
-            <span id="assignmentBadge"></span>
-          </div>
-          <div id="assignmentGrid"></div>
-        </section>
         <article class="card">
           <div class="card-header">
             <h2 class="card-title">Needs attention</h2>
@@ -207,13 +197,16 @@
             <div id="serviceHealthCards" class="text-sm text-text-muted">Loading services…</div>
           </article>
         </div>
-        <article class="card" id="recentEventsCard">
-          <div class="card-header">
-            <h2 class="card-title">Recent events</h2>
-            <p class="muted text-[13px]">Latest lifecycle changes and deployment actions.</p>
+        <section id="assignmentCard" class="card hidden">
+          <div class="card-header assignment-card-header">
+            <div>
+              <h2 class="card-title">Source &amp; targets</h2>
+              <p class="muted text-[13px]">Where the desired state comes from, and where it is applied.</p>
+            </div>
+            <span id="assignmentBadge"></span>
           </div>
-          <div id="recentEventsList" class="text-sm text-text-muted">Loading recent activity…</div>
-        </article>
+          <div id="assignmentGrid"></div>
+        </section>
       </section>
 
       <section id="setCardsSection" class="px-6 py-5">
@@ -328,7 +321,7 @@
         <article class="card">
           <div class="card-header">
             <h2 class="card-title">Rollouts</h2>
-            <p class="muted text-[13px]">New intents and asset releases archived for the selected partition.</p>
+            <p class="muted text-[13px]">Configured strategy, health queries, live stage progress, and archived releases for the selected partition.</p>
             <div class="flex flex-wrap items-center gap-3 mt-2 text-[11px] text-text-secondary">
               <span class="inline-flex items-center gap-1.5" title="Latest successful rollout revision for an intent."><span class="status-dot status-dot-healthy"></span>Current</span>
               <span class="inline-flex items-center gap-1.5" title="The current rollout has failing assets (ImagePullBackOff, CrashLoopBackOff, etc)."><span class="status-dot status-dot-failing"></span>Error</span>

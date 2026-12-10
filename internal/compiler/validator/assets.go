@@ -42,6 +42,9 @@ func validateIntentAssets(assets []intentdomain.AssetSpec, intentHints []assetdo
 		if asset.Type == "" {
 			return fmt.Errorf("asset %q type is required", asset.Name)
 		}
+		if err := validateRollout(asset); err != nil {
+			return err
+		}
 		for _, group := range asset.FlowMetricGroups {
 			trimmed := strings.TrimSpace(group)
 			if trimmed == "" {
@@ -128,6 +131,38 @@ func validateIntentAssets(assets []intentdomain.AssetSpec, intentHints []assetdo
 	}
 	if _, err := graph.TopologicalSort(); err != nil {
 		return fmt.Errorf("asset dependency graph invalid: %w", err)
+	}
+	return nil
+}
+
+// validateRollout checks the progressive-delivery block while the rollout
+// controller is still in its phased implementation. The nested strategy
+// details remain open maps so the schema can grow without breaking older
+// Guardian binaries; the strategy and traffic controller are enforced.
+func validateRollout(asset intentdomain.AssetSpec) error {
+	if asset.Rollout == nil {
+		return nil
+	}
+	strategy, _ := asset.Rollout["strategy"].(string)
+	strategy = strings.TrimSpace(strategy)
+	switch strategy {
+	case "canary", "blueGreen", "rolling":
+	case "":
+		return fmt.Errorf("asset %q rollout.strategy is required", asset.Name)
+	default:
+		return fmt.Errorf("asset %q rollout.strategy %q must be canary, blueGreen or rolling", asset.Name, strategy)
+	}
+	if block, ok := asset.Rollout[strategy]; !ok || block == nil {
+		return fmt.Errorf("asset %q rollout.%s block is required", asset.Name, strategy)
+	}
+	if raw, ok := asset.Rollout["traffic"]; ok && raw != nil {
+		traffic, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("asset %q rollout.traffic must be a mapping", asset.Name)
+		}
+		if controller, _ := traffic["controller"].(string); strings.TrimSpace(controller) == "" {
+			return fmt.Errorf("asset %q rollout.traffic.controller is required", asset.Name)
+		}
 	}
 	return nil
 }
