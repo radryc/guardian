@@ -172,7 +172,7 @@ func (s *Server) handleRunbookRun(w http.ResponseWriter, r *http.Request, runboo
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
-	if !s.canRunRunbook(r.Context(), rb.Partition) {
+	if !s.requestHasInternalToken(r) && !s.canRunRunbook(r.Context(), rb.Partition) {
 		writeError(w, http.StatusForbidden, errors.New("not allowed to run this runbook"))
 		return
 	}
@@ -188,7 +188,7 @@ func (s *Server) handleRunbookRun(w http.ResponseWriter, r *http.Request, runboo
 	if partition == "" {
 		partition = rb.Partition
 	}
-	if partition != "" && partition != rb.Partition && !s.canRunRunbook(r.Context(), partition) {
+	if partition != "" && partition != rb.Partition && !s.requestHasInternalToken(r) && !s.canRunRunbook(r.Context(), partition) {
 		writeError(w, http.StatusForbidden, errors.New("not allowed to run this runbook for that partition"))
 		return
 	}
@@ -235,7 +235,7 @@ func (s *Server) handleRunbookRunApprove(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
-	if !s.canRunRunbook(r.Context(), run.Partition) {
+	if !s.requestHasInternalToken(r) && !s.canRunRunbook(r.Context(), run.Partition) {
 		writeError(w, http.StatusForbidden, errors.New("not allowed to approve this run"))
 		return
 	}
@@ -269,7 +269,7 @@ func (s *Server) handleRunbookRunStop(w http.ResponseWriter, r *http.Request, ru
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
-	if !s.canRunRunbook(r.Context(), run.Partition) {
+	if !s.requestHasInternalToken(r) && !s.canRunRunbook(r.Context(), run.Partition) {
 		writeError(w, http.StatusForbidden, fmt.Errorf("not allowed to %s this run", action))
 		return
 	}
