@@ -177,5 +177,9 @@ func buildImages(ctx context.Context, dir string, dryRun bool, tagOverride strin
 		}
 	}
 
+	if dryRun {
+		fmt.Fprintln(os.Stderr, "dry-run: image state not modified")
+		return nil
+	}
 	return saveImageState(dir, state)
 }

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -876,5 +878,143 @@ func TestStampNodeRefsEmptyState(t *testing.T) {
 	}
 	if stampNodeRefs(doc.Content[0], nil) {
 		t.Error("should not modify with nil state")
+	}
+}
+
+func TestImageStampAlreadyCurrentIsNoOp(t *testing.T) {
+	dir := t.TempDir()
+	intentsDir := filepath.Join(dir, "intents")
+	if err := os.MkdirAll(intentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stamped := `
+apiVersion: guardian/v1alpha1
+kind: Intent
+metadata:
+  name: images
+spec:
+  assets:
+    - type: ImageBuild
+      name: my-build
+      version: sha256-abc12345
+      properties:
+        buildContext: ~/src/myapp
+        dockerfile: Dockerfile
+        repository: myapp
+        registry: registry.strata.local:5000
+        sourceImage: registry.strata.local:5000/myapp:sha256-abc12345
+`
+	intentPath := filepath.Join(intentsDir, "images.yaml")
+	if err := os.WriteFile(intentPath, []byte(stamped), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(intentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveImageState(dir, &imageState{Images: map[string]imageEntry{
+		"my-build": {AssetName: "my-build", ImageRef: "registry.strata.local:5000/myapp:sha256-abc12345", Tag: "sha256-abc12345"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stampImages(dir, false); err != nil {
+		t.Fatalf("stamp: %v", err)
+	}
+	after, err := os.ReadFile(intentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("stamp rewrote an already-current intent:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestImagePushDryRunDoesNotMutateState(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := &imageState{Images: map[string]imageEntry{
+		"app": {
+			AssetName: "app", LocalTag: "app:dev", Repository: "app",
+			Registry: "registry.local:5000", Tag: "sha256-real", ImageRef: "registry.local:5000/app:sha256-real",
+		},
+	}}
+	if err := saveImageState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, ".state", "images.json")
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	previous := dockerExecCommand
+	t.Cleanup(func() { dockerExecCommand = previous })
+	dockerExecCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		// A dry-run has no freshly built image to inspect.
+		return exec.CommandContext(ctx, "false")
+	}
+	if err := pushImages(context.Background(), dir, "", true, false); err != nil {
+		t.Fatalf("push dry-run: %v", err)
+	}
+	after, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("dry-run mutated image state:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestImageBuildDryRunDoesNotMutateState(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "intents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	intent := `
+apiVersion: guardian/v1alpha1
+kind: Intent
+metadata:
+  name: images
+spec:
+  assets:
+    - type: ImageBuild
+      name: app
+      properties:
+        buildContext: ` + dir + `
+        dockerfile: Dockerfile
+        repository: app
+        registry: registry.local:5000
+`
+	if err := os.WriteFile(filepath.Join(dir, "intents", "images.yaml"), []byte(intent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := &imageState{Images: map[string]imageEntry{
+		"app": {AssetName: "app", LocalTag: "app:dev", Repository: "app", Registry: "registry.local:5000", Tag: "sha256-real", ImageRef: "registry.local:5000/app:sha256-real"},
+	}}
+	if err := saveImageState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, ".state", "images.json")
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := buildImages(context.Background(), dir, true, ""); err != nil {
+		t.Fatalf("build dry-run: %v", err)
+	}
+	after, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("build dry-run mutated image state:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }

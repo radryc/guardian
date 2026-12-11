@@ -147,7 +147,8 @@ func releaseAll(ctx context.Context, printer *output.Printer, build, bump, inclu
 	partitions := []string{
 		"shared",
 		"guardian-configs", "opentelemetry", "k8s-top",
-		"doctor", "monitoring", "dev-workspace", "agent", "nightwatch", "lolipop",
+		"doctor", "monitoring", "dev-workspace", "agent", "nightwatch", "lollipop",
+		"pipeline-workers",
 	}
 
 	for _, name := range partitions {

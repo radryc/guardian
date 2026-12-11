@@ -52,12 +52,18 @@ func pushImages(ctx context.Context, dir, registry string, dryRun, libraryMirror
 		if err != nil && !dryRun {
 			return err
 		}
-		if tag == "" {
-			tag = "unknown"
+		displayTag := tag
+		if displayTag == "" {
+			// A dry-run has no freshly built image to inspect. Never persist
+			// a placeholder: doing so would overwrite the real image ref and
+			// make the next stamp publish "unknown".
+			displayTag = "<unresolved>"
 		}
-		entry.Tag = tag
-		imageRef := reg + "/" + entry.Repository + ":" + tag
-		entry.ImageRef = imageRef
+		if !dryRun {
+			entry.Tag = tag
+			entry.ImageRef = reg + "/" + entry.Repository + ":" + tag
+		}
+		imageRef := reg + "/" + entry.Repository + ":" + displayTag
 
 		cmd := dockerExecCommand(ctx, "docker", "tag", entry.LocalTag, imageRef)
 		if dryRun {
@@ -93,7 +99,7 @@ func pushImages(ctx context.Context, dir, registry string, dryRun, libraryMirror
 		}
 
 		if libraryMirror {
-			libraryImageRef := reg + "/library/" + entry.Repository + ":" + tag
+			libraryImageRef := reg + "/library/" + entry.Repository + ":" + displayTag
 			if dryRun {
 				fmt.Fprintf(os.Stderr, "+ docker tag %s %s (for docker.io mirror)\n", entry.LocalTag, libraryImageRef)
 				fmt.Fprintf(os.Stderr, "+ docker push %s\n", libraryImageRef)
@@ -108,9 +114,15 @@ func pushImages(ctx context.Context, dir, registry string, dryRun, libraryMirror
 			}
 		}
 
-		state.Images[name] = entry
+		if !dryRun {
+			state.Images[name] = entry
+		}
 	}
 
+	if dryRun {
+		fmt.Fprintln(os.Stderr, "dry-run: image state not modified")
+		return nil
+	}
 	return saveImageState(dir, state)
 }
 
