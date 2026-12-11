@@ -1105,7 +1105,7 @@ func (c *GRPCClient) healthyNodes(ctx context.Context) ([]nodeTarget, error) {
 	var lastErr error
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if attempt > 0 {
-			if isTransportUnavailable(lastErr) {
+			if shouldReconnect(lastErr) {
 				_ = c.reconnectRouter(ctx)
 			}
 			select {
@@ -1450,7 +1450,7 @@ func retryRouterCall[T any](c *GRPCClient, ctx context.Context, fn func() (T, er
 				return zero, ctx.Err()
 			case <-time.After(delay):
 			}
-			if isTransportUnavailable(lastErr) && !isNodeTransportError(lastErr) {
+			if shouldReconnect(lastErr) && !isNodeTransportError(lastErr) {
 				if reconnectErr := c.reconnectRouter(ctx); reconnectErr != nil {
 					lastErr = reconnectErr
 					continue
@@ -1468,6 +1468,20 @@ func retryRouterCall[T any](c *GRPCClient, ctx context.Context, fn func() (T, er
 	}
 	var zero T
 	return zero, lastErr
+}
+
+// shouldReconnect reports whether a failed call warrants replacing the shared
+// router connection. A Canceled "client connection is closing" error means the
+// connection is already going away; reconnecting here closes the fresh
+// connection for every other concurrent caller and causes a reconnect storm.
+func shouldReconnect(err error) bool {
+	if err == nil {
+		return false
+	}
+	if status.Code(err) == codes.Canceled {
+		return false
+	}
+	return isTransportUnavailable(err)
 }
 
 func isTransportUnavailable(err error) bool {
