@@ -25,7 +25,7 @@ func newRunbookWorker(store guardianapi.Store, principal string) *runbookpkg.Wor
 	return &runbookpkg.Worker{
 		Store:       runbookpkg.NewManagedStore(store, store, principal, "guardian runbook worker"),
 		Engine:      &runbookpkg.Engine{Executor: &inProcessRunbookExecutor{out: os.Stderr}},
-		RunbookRoot: "/.pipelines/runbooks",
+		RunbookRoot: "/.runbooks",
 		QueueRoot:   "/.queues/runbook",
 		StateRoot:   "/.runs/runbook",
 		WorkerID:    "guardiand",
