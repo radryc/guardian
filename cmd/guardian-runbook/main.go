@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -102,6 +104,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	dryRun := flags.Bool("dry-run", false, "print the plan and skip side effects")
 	approve := flags.String("approve", "", "approver name; releases an approval gate")
 	doctorToken := flags.String("doctor-token", os.Getenv("DOCTOR_QUERY_TOKEN"), "bearer token for doctor.query")
+	guardianctlPath := flags.String("guardianctl", "guardianctl", "guardianctl binary for guardian actions")
+	monofsRouter := flags.String("monofs-router", os.Getenv("GUARDIAN_MONOFS_ROUTER"), "MonoFS router for guardianctl")
+	monofsToken := flags.String("monofs-token", os.Getenv("GUARDIAN_MONOFS_TOKEN"), "MonoFS token for guardianctl (passed by env)")
+	allowWrites := flags.Bool("allow-writes", false, "allow guardian.reconcile/rollback actions")
 	format := flags.String("format", "text", "text|json")
 	var params stringList
 	flags.Var(&params, "param", "parameter key=value (repeatable)")
@@ -127,7 +133,15 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		values[strings.TrimSpace(key)] = value
 	}
 
-	engine := &runbook.Engine{Executor: &localExecutor{dryRun: *dryRun, out: stdout, doctorToken: *doctorToken}}
+	engine := &runbook.Engine{Executor: &localExecutor{
+		dryRun:       *dryRun,
+		out:          stdout,
+		doctorToken:  *doctorToken,
+		guardianctl:  *guardianctlPath,
+		monofsRouter: *monofsRouter,
+		monofsToken:  *monofsToken,
+		allowWrites:  *allowWrites,
+	}}
 	run, err := engine.Start(context.Background(), *rb, values)
 	if err != nil {
 		fmt.Fprintf(stderr, "run failed: %v\n", err)
@@ -165,10 +179,14 @@ func printRun(w io.Writer, run *runbook.Run, format string) {
 
 // localExecutor implements the phase-0 read-only actions.
 type localExecutor struct {
-	dryRun      bool
-	out         io.Writer
-	doctorToken string
-	client      *http.Client
+	dryRun       bool
+	out          io.Writer
+	doctorToken  string
+	guardianctl  string
+	monofsRouter string
+	monofsToken  string
+	allowWrites  bool
+	client       *http.Client
 }
 
 func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step runbook.Step) (string, error) {
@@ -209,6 +227,40 @@ func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step 
 		}
 		fmt.Fprintf(e.out, "notify: %s\n", message)
 		return "notified", nil
+	case "guardian.reconcile":
+		partition := strings.TrimSpace(with("partition"))
+		if partition == "" {
+			return "", errors.New("guardian.reconcile requires with.partition")
+		}
+		if e.dryRun {
+			return "dry-run guardian.reconcile " + partition, nil
+		}
+		if !e.allowWrites {
+			return "", errors.New("guardian.reconcile is a write action; pass --allow-writes")
+		}
+		args := []string{"partition", "reconcile", "--partition", partition}
+		if strings.EqualFold(strings.TrimSpace(with("wait")), "true") {
+			args = append(args, "--wait")
+		}
+		return e.runGuardianctl(ctx, args...)
+	case "guardian.rollback":
+		partition := strings.TrimSpace(with("partition"))
+		if partition == "" {
+			return "", errors.New("guardian.rollback requires with.partition")
+		}
+		if e.dryRun {
+			return "dry-run guardian.rollback " + partition, nil
+		}
+		if !e.allowWrites {
+			return "", errors.New("guardian.rollback is a write action; pass --allow-writes")
+		}
+		args := []string{"partition", "rollback", "--partition", partition}
+		if tag := strings.TrimSpace(with("tag")); tag != "" {
+			args = append(args, "--tag", tag)
+		} else if strings.EqualFold(strings.TrimSpace(with("previous")), "true") {
+			args = append(args, "--previous")
+		}
+		return e.runGuardianctl(ctx, args...)
 	case "doctor.query":
 		url := strings.TrimSpace(with("url"))
 		if url == "" {
@@ -238,6 +290,31 @@ func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step 
 		}
 		return fmt.Sprintf("doctor.query status=%d", resp.StatusCode), nil
 	default:
-		return "", fmt.Errorf("unsupported action %q (phase 0: wait, notify, doctor.query, approval)", step.Action)
+		return "", fmt.Errorf("unsupported action %q (supported: wait, notify, doctor.query, guardian.reconcile, guardian.rollback, approval)", step.Action)
 	}
+}
+
+// runGuardianctl invokes guardianctl with the MonoFS endpoint and token in the
+// environment so the token never appears in the process arguments.
+func (e *localExecutor) runGuardianctl(ctx context.Context, args ...string) (string, error) {
+	binary := strings.TrimSpace(e.guardianctl)
+	if binary == "" {
+		return "", errors.New("guardianctl binary is not configured")
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
+	env := os.Environ()
+	if strings.TrimSpace(e.monofsRouter) != "" {
+		env = append(env, "GUARDIAN_MONOFS_ROUTER="+e.monofsRouter)
+	}
+	if strings.TrimSpace(e.monofsToken) != "" {
+		env = append(env, "GUARDIAN_MONOFS_TOKEN="+e.monofsToken)
+	}
+	cmd.Env = env
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Run(); err != nil {
+		return strings.TrimSpace(output.String()), fmt.Errorf("guardianctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(output.String()))
+	}
+	return strings.TrimSpace(output.String()), nil
 }
