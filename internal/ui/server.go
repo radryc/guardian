@@ -563,6 +563,10 @@ func (s *Server) authorizeMutation(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
+	if strings.HasPrefix(r.URL.Path, "/api/runbooks") && s.requestHasInternalToken(r) {
+		// Trusted internal automation (doctor-oncall) may submit/approve runs.
+		return true
+	}
 	if s.access == nil {
 		return s.allowUnpolicedMutations
 	}
