@@ -33,7 +33,10 @@ type runbookApproveRequest struct {
 	Approver string `json:"approver,omitempty"`
 }
 
-const maxRunbookRuns = 50
+const (
+	maxRunbookRuns   = 50
+	runbooksCacheTTL = 5 * time.Second
+)
 
 func (s *Server) handleRunbooks(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -44,13 +47,22 @@ func (s *Server) handleRunbooks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, errors.New("runbooks are not configured"))
 		return
 	}
+	now := time.Now()
+	s.runbooksMu.Lock()
+	if s.runbooksCache != nil && now.Sub(s.runbooksCacheAt) < runbooksCacheTTL {
+		cached := *s.runbooksCache
+		s.runbooksMu.Unlock()
+		writeJSON(w, http.StatusOK, cached)
+		return
+	}
+	s.runbooksMu.Unlock()
 	ctx := r.Context()
 	runbooks, err := s.runbooks.ListRunbooks(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("list runbooks: %w", err))
 		return
 	}
-	runs, err := s.runbooks.ListRuns(ctx)
+	runs, err := s.runbooks.ListRecentRuns(ctx, maxRunbookRuns)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("list runs: %w", err))
 		return
@@ -76,11 +88,18 @@ func (s *Server) handleRunbooks(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		resp.Runs = append(resp.Runs, run)
-		if len(resp.Runs) >= maxRunbookRuns {
-			break
-		}
 	}
+	s.runbooksMu.Lock()
+	s.runbooksCache = &resp
+	s.runbooksCacheAt = now
+	s.runbooksMu.Unlock()
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) invalidateRunbooksCache() {
+	s.runbooksMu.Lock()
+	s.runbooksCache = nil
+	s.runbooksMu.Unlock()
 }
 
 func (s *Server) handleRunbookRoute(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +203,7 @@ func (s *Server) handleRunbookRun(w http.ResponseWriter, r *http.Request, runboo
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	s.invalidateRunbooksCache()
 	writeJSON(w, http.StatusAccepted, request)
 }
 
@@ -239,6 +259,7 @@ func (s *Server) handleRunbookRunApprove(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusConflict, err)
 		return
 	}
+	s.invalidateRunbooksCache()
 	writeJSON(w, http.StatusAccepted, request)
 }
 
@@ -275,6 +296,7 @@ func (s *Server) handleRunbookRunStop(w http.ResponseWriter, r *http.Request, ru
 		writeError(w, http.StatusConflict, err)
 		return
 	}
+	s.invalidateRunbooksCache()
 	writeJSON(w, http.StatusOK, run)
 }
 

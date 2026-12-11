@@ -328,8 +328,19 @@ func (w *Worker) LoadRun(ctx context.Context, runID string) (*Run, error) {
 	return &run, nil
 }
 
-// ListRuns returns persisted runs newest-first.
+// ListRuns returns every persisted run newest-first.
 func (w *Worker) ListRuns(ctx context.Context) ([]Run, error) {
+	return w.listRuns(ctx, 0)
+}
+
+// ListRecentRuns returns at most limit runs newest-first. Run files are named
+// by run ID (normally run-<unixnano>), so only the newest names are read; this
+// keeps the UI poll from turning into a full-history read on every refresh.
+func (w *Worker) ListRecentRuns(ctx context.Context, limit int) ([]Run, error) {
+	return w.listRuns(ctx, limit)
+}
+
+func (w *Worker) listRuns(ctx context.Context, limit int) ([]Run, error) {
 	w.defaults()
 	if w.Store == nil {
 		return nil, errors.New("runbook: worker store is required")
@@ -338,11 +349,18 @@ func (w *Worker) ListRuns(ctx context.Context) ([]Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	runs := make([]Run, 0, len(entries))
+	names := make([]string, 0, len(entries))
 	for _, name := range entries {
-		if !strings.HasSuffix(name, ".json") || strings.Contains(name, "/") {
-			continue
+		if strings.HasSuffix(name, ".json") && !strings.Contains(name, "/") {
+			names = append(names, name)
 		}
+	}
+	sort.Strings(names)
+	if limit > 0 && len(names) > limit {
+		names = names[len(names)-limit:]
+	}
+	runs := make([]Run, 0, len(names))
+	for _, name := range names {
 		data, err := w.Store.ReadFile(ctx, w.StateRoot+"/"+name)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {

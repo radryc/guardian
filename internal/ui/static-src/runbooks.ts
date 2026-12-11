@@ -105,7 +105,7 @@ export function initRunbooksPanel(onError: (error: any) => void): void {
       if (panel && !panel.classList.contains("hidden") && !loading) {
         load(false).catch(() => undefined);
       }
-    }, 5000);
+    }, 15000);
   }
 }
 

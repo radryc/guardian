@@ -138,6 +138,9 @@ type Server struct {
 	auditEmitter             audit.Emitter
 	displayProfiles          *displaypkg.Service
 	runbooks                 *runbookpkg.Worker
+	runbooksMu               sync.Mutex
+	runbooksCache            *RunbooksResponse
+	runbooksCacheAt          time.Time
 	index                    *template.Template
 	static                   http.Handler
 	mux                      http.Handler

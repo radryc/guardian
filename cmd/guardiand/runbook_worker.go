@@ -16,7 +16,7 @@ import (
 
 // runbookPollInterval is how often the in-process runbook worker checks the
 // shared queue. Queue claims make multiple guardiand replicas safe.
-const runbookPollInterval = 10 * time.Second
+const runbookPollInterval = 15 * time.Second
 
 // newRunbookWorker builds the guardiand-side worker. Execution stays inside the
 // daemon so the UI can enqueue work without shelling out to guardianctl.

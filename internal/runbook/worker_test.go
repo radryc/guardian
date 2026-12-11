@@ -596,3 +596,39 @@ steps:
 		t.Fatalf("production run=%+v err=%v", run, err)
 	}
 }
+
+func TestWorkerListRecentRunsIsBounded(t *testing.T) {
+	store := workerTestStore(t)
+	workerTestRunbook(t, store)
+	worker := newWorker(store)
+	ctx := context.Background()
+	var ids []string
+	for i := 0; i < 5; i++ {
+		request, err := worker.Submit(ctx, RunRequest{RunbookID: "rb-worker"})
+		if err != nil {
+			t.Fatalf("submit %d: %v", i, err)
+		}
+		ids = append(ids, request.RunID)
+		if processed, err := worker.RunOnce(ctx); err != nil || !processed {
+			t.Fatalf("run %d processed=%v err=%v", i, processed, err)
+		}
+	}
+	recent, err := worker.ListRecentRuns(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) != 2 {
+		t.Fatalf("recent runs = %d, want 2", len(recent))
+	}
+	// The last two submitted runs are the newest.
+	want := map[string]bool{ids[3]: true, ids[4]: true}
+	for _, run := range recent {
+		if !want[run.ID] {
+			t.Fatalf("unexpected run %q in recent set", run.ID)
+		}
+	}
+	all, err := worker.ListRuns(ctx)
+	if err != nil || len(all) != 5 {
+		t.Fatalf("all runs=%d err=%v", len(all), err)
+	}
+}
