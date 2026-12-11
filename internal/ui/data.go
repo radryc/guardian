@@ -1099,12 +1099,19 @@ func (s *Server) intentTaskRuntimes(ctx context.Context, states map[string]*stat
 }
 
 func (s *Server) intentTaskRuntime(ctx context.Context, state *statedomain.IntentState, now time.Time) (intentTaskRuntime, error) {
-	active, err := common.HasActiveTask(ctx, s.store, state)
-	if err != nil {
-		return intentTaskRuntime{}, err
+	if state == nil {
+		return intentTaskRuntime{}, nil
+	}
+	// The UI only needs a cheap approximation. HasActiveTask performs up to
+	// three queue Stat calls per intent; on a busy queue that makes the
+	// overview page take tens of seconds. The intent status is authoritative
+	// for display and is updated by the reconciler when a task finishes.
+	active := common.IsInFlight(state.Status)
+	if !active && state.LastTaskID == "" {
+		return intentTaskRuntime{}, nil
 	}
 	runtime := intentTaskRuntime{Active: active}
-	if state != nil && active && !state.Timestamps.LastQueuedAt.IsZero() {
+	if active && !state.Timestamps.LastQueuedAt.IsZero() {
 		timeQueueElapsed := now.Sub(state.Timestamps.LastQueuedAt)
 		if timeQueueElapsed > s.staleTaskAfter {
 			runtime.TimedOut = true
