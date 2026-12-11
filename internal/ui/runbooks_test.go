@@ -13,7 +13,7 @@ import (
 func seedRunbook(t *testing.T, store guardianapi.Store, name, body string) {
 	t.Helper()
 	if _, err := store.UpsertFiles(context.Background(), guardianapi.MutationBatch{
-		Writes:  []guardianapi.PathWrite{{LogicalPath: "/.pipelines/runbooks/" + name, Content: []byte(body)}},
+		Writes:  []guardianapi.PathWrite{{LogicalPath: "/.runbooks/" + name, Content: []byte(body)}},
 		Context: guardianapi.MutationContext{PrincipalID: "test"},
 	}); err != nil {
 		t.Fatalf("seed runbook: %v", err)

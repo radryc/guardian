@@ -52,7 +52,7 @@ type claimRecord struct {
 
 const (
 	defaultRunbookQueueRoot = "/.queues/runbook"
-	defaultRunbookRoot      = "/.pipelines/runbooks"
+	defaultRunbookRoot      = "/.runbooks"
 	defaultRunbookStateRoot = "/.runs/runbook"
 	defaultRunbookLease     = 5 * time.Minute
 )

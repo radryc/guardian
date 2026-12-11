@@ -346,13 +346,13 @@ name: Managed
 steps:
   - { id: n, action: notify }
 `
-	if err := store.WriteFile(ctx, "/.pipelines/runbooks/rb-managed.yaml", []byte(body), "absent"); err != nil {
+	if err := store.WriteFile(ctx, "/.runbooks/rb-managed.yaml", []byte(body), "absent"); err != nil {
 		t.Fatal(err)
 	}
 	worker := &Worker{
 		Store:       store,
 		Engine:      &Engine{Executor: ExecutorFunc(func(context.Context, *Run, Step) (string, error) { return "ok", nil })},
-		RunbookRoot: "/.pipelines/runbooks",
+		RunbookRoot: "/.runbooks",
 		QueueRoot:   "/.queues/runbook",
 		StateRoot:   "/.runs/runbook",
 		WorkerID:    "w1",

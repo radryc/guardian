@@ -65,7 +65,7 @@ func usage(w io.Writer) {
   guardian-runbook run --file runbook.yaml [--param key=value]...
       [--dry-run] [--approve NAME] [--doctor-token TOKEN] [--format text|json]
   guardian-runbook worker --store-dir DIR [--once] [--interval 5s]
-      [--runbook-dir /.pipelines/runbooks] [--queue-dir /.queues/runbook]
+      [--runbook-dir /.runbooks] [--queue-dir /.queues/runbook]
       [--state-dir /.runs/runbook] [--lease 5m] [--allow-writes]
   guardian-runbook submit --store-dir DIR --runbook ID [--param key=value]...
   guardian-runbook approve --store-dir DIR --run ID --approver NAME
@@ -223,7 +223,7 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("worker", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	storeDir := flags.String("store-dir", "", "filesystem store root (contains .queues/, .runs/, .pipelines/)")
-	runbookDir := flags.String("runbook-dir", "/.pipelines/runbooks", "logical runbook directory")
+	runbookDir := flags.String("runbook-dir", "/.runbooks", "logical runbook directory")
 	queueDir := flags.String("queue-dir", "/.queues/runbook", "logical queue directory")
 	stateDir := flags.String("state-dir", "/.runs/runbook", "logical run state directory")
 	once := flags.Bool("once", false, "process at most one request and exit")
@@ -275,7 +275,7 @@ func approveCommand(args []string, stdout, stderr io.Writer) int {
 	storeDir := flags.String("store-dir", "", "filesystem store root")
 	runID := flags.String("run", "", "run id to approve")
 	approver := flags.String("approver", "", "approver identity")
-	runbookDir := flags.String("runbook-dir", "/.pipelines/runbooks", "logical runbook directory")
+	runbookDir := flags.String("runbook-dir", "/.runbooks", "logical runbook directory")
 	stateDir := flags.String("state-dir", "/.runs/runbook", "logical run state directory")
 	format := flags.String("format", "text", "text|json")
 	dryRun := flags.Bool("dry-run", false, "execute resumed steps without side effects")
@@ -354,7 +354,7 @@ func runbooksCommand(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("runbooks", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	storeDir := flags.String("store-dir", "", "filesystem store root")
-	runbookDir := flags.String("runbook-dir", "/.pipelines/runbooks", "logical runbook directory")
+	runbookDir := flags.String("runbook-dir", "/.runbooks", "logical runbook directory")
 	format := flags.String("format", "text", "text|json")
 	if err := flags.Parse(args); err != nil {
 		return 2

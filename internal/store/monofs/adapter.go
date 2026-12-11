@@ -105,7 +105,7 @@ func (a *Adapter) ReadFile(ctx context.Context, logicalPath string) ([]byte, err
 // plain MonoFS content and keep using the raw read.
 func isGuardianManagedPath(logicalPath string) bool {
 	for _, prefix := range []string{
-		"/partitions", "/.queues", "/.archive", "/.scans", "/.runs",
+		"/partitions", "/.queues", "/.archive", "/.scans", "/.runs", "/.runbooks",
 		"/.registry", "/.access", "/.templates",
 	} {
 		if logicalPath == prefix || strings.HasPrefix(logicalPath, prefix+"/") {
@@ -323,6 +323,18 @@ func mapLogicalToPhysicalChecked(logicalPath string) (string, error) {
 	}
 	if strings.HasPrefix(logicalPath, "/.scans/") {
 		return "guardian-system/.scans/" + strings.TrimPrefix(logicalPath, "/.scans/"), nil
+	}
+	if logicalPath == "/.runbooks" {
+		return "guardian-system/.runbooks", nil
+	}
+	if strings.HasPrefix(logicalPath, "/.runbooks/") {
+		return "guardian-system/.runbooks/" + strings.TrimPrefix(logicalPath, "/.runbooks/"), nil
+	}
+	if logicalPath == "/.runs" {
+		return "guardian-system/.runs", nil
+	}
+	if strings.HasPrefix(logicalPath, "/.runs/") {
+		return "guardian-system/.runs/" + strings.TrimPrefix(logicalPath, "/.runs/"), nil
 	}
 	if logicalPath == "/.registry" {
 		return "guardian-system/.registry", nil

@@ -147,7 +147,7 @@ function renderList(): void {
     return `${rb.id} ${rb.name} ${rb.partition ?? ""}`.toLowerCase().includes(filter);
   });
   if (runbooks.length === 0) {
-    list.innerHTML = `<p class="muted text-[13px] px-1 py-2">No runbooks${filter ? " match the search" : " yet"}. Add YAML under <code>/.pipelines/runbooks/</code>.</p>`;
+    list.innerHTML = `<p class="muted text-[13px] px-1 py-2">No runbooks${filter ? " match the search" : " yet"}. Add YAML under <code>/.runbooks/</code>.</p>`;
     return;
   }
   list.innerHTML = runbooks.map((rb) => {

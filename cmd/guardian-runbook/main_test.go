@@ -245,7 +245,7 @@ steps:
 
 func TestWorkerOnce(t *testing.T) {
 	dir := t.TempDir()
-	runbookDir := filepath.Join(dir, ".pipelines", "runbooks")
+	runbookDir := filepath.Join(dir, ".runbooks")
 	queueDir := filepath.Join(dir, ".queues", "runbook")
 	if err := os.MkdirAll(runbookDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -306,10 +306,10 @@ steps:
 func setupStore(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".pipelines", "runbooks"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ".runbooks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".pipelines", "runbooks", "rb-approve.yaml"), []byte(approvalRunbook), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".runbooks", "rb-approve.yaml"), []byte(approvalRunbook), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir

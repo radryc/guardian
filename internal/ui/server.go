@@ -358,12 +358,12 @@ func New(opts Options) (*Server, error) {
 		displayProfiles:          opts.DisplayProfiles,
 		runbooks: &runbookpkg.Worker{
 			Store:       runbookpkg.NewManagedStore(opts.Store, opts.Store, strings.TrimSpace(opts.PrincipalID), "runbook ui"),
-			RunbookRoot: "/.pipelines/runbooks",
+			RunbookRoot: "/.runbooks",
 			QueueRoot:   "/.queues/runbook",
 			StateRoot:   "/.runs/runbook",
 		},
-		index: index,
-		static:                   http.StripPrefix("/static/", http.FileServer(http.FS(staticRoot))),
+		index:  index,
+		static: http.StripPrefix("/static/", http.FileServer(http.FS(staticRoot))),
 	}
 	if s.flowEvaluator == nil {
 		s.flowEvaluator = defaultFlowStateEvaluator()
