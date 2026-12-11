@@ -71,6 +71,7 @@ func usage(w io.Writer) {
   guardian-runbook worker --store-dir DIR [--once] [--interval 5s]
       [--runbook-dir /.runbooks] [--queue-dir /.queues/runbook]
       [--state-dir /.runs/runbook] [--lease 5m] [--allow-writes]
+      [--auto-approve-non-prod]
   guardian-runbook submit --store-dir DIR --runbook ID [--param key=value]...
   guardian-runbook approve --store-dir DIR --run ID --approver NAME
   guardian-runbook deny|cancel --store-dir DIR --run ID --actor NAME
