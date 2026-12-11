@@ -54,6 +54,7 @@ func MTLSServices() []pki.Service {
 		{Name: "lb-registry", Namespace: "lb-edge", IPs: sharedIPs},
 		{Name: "lb-edge", Namespace: "lb-edge", IPs: sharedIPs},
 		{Name: "agent", Namespace: "agent", IPs: sharedIPs},
+		{Name: "pipeline-worker", Namespace: "pipeline-workers", IPs: sharedIPs},
 	}
 }
 
