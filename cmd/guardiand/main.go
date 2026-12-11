@@ -533,6 +533,10 @@ func main() {
 				uiServer.ServeHTTP(w, r)
 				return
 			}
+			if uiServer.CanDispatchRunbook(r) {
+				uiServer.ServeHTTP(w, r)
+				return
+			}
 			authenticatedUI.ServeHTTP(w, r)
 		})
 

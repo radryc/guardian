@@ -549,3 +549,22 @@ func TestRunbookInternalTokenBypassesUIAuth(t *testing.T) {
 		t.Fatal("wrong internal token must not pass UI auth")
 	}
 }
+
+func TestCanDispatchRunbook(t *testing.T) {
+	srv := &Server{accessPolicyToken: "tok"}
+	req := httptest.NewRequest(http.MethodPost, "/api/runbooks/demo/run", nil)
+	req.Header.Set("X-Guardian-Internal-Token", "tok")
+	if !srv.CanDispatchRunbook(req) {
+		t.Fatal("internal token should allow runbook dispatch")
+	}
+	get := httptest.NewRequest(http.MethodGet, "/api/runbooks/demo", nil)
+	get.Header.Set("X-Guardian-Internal-Token", "tok")
+	if srv.CanDispatchRunbook(get) {
+		t.Fatal("GET must not bypass auth")
+	}
+	bad := httptest.NewRequest(http.MethodPost, "/api/runbooks/demo/run", nil)
+	bad.Header.Set("X-Guardian-Internal-Token", "wrong")
+	if srv.CanDispatchRunbook(bad) {
+		t.Fatal("wrong token must not allow dispatch")
+	}
+}
