@@ -557,6 +557,7 @@ async function selectPartition(name: string, announce = true): Promise<void> {
     state.expandedAssetKey = "";
     state.expandedRolloutKeys = {};
     state.diagnosticDetails = {};
+    state.detail = null;
     state.history = null;
     state.historyLoading = false;
     state.historyError = "";
@@ -569,7 +570,29 @@ async function selectPartition(name: string, announce = true): Promise<void> {
   }
   syncLocationState();
   renderPartitionBrowser();
-  const detail = await fetchJSON(`/api/partitions/${encodeURIComponent(name)}`);
+  if (!samePartition) {
+    // Do not leave the previous partition's hero/cards on screen while the
+    // new detail request is in flight. MonoFS reads can take tens of seconds
+    // under load; stale content looked like the switch was ignored.
+    renderPartitionDetail();
+    renderHistory();
+    renderRollouts();
+    renderTopologyPanel();
+    renderPageChrome();
+  }
+  let detail: any;
+  try {
+    detail = await fetchJSON(`/api/partitions/${encodeURIComponent(name)}`);
+  } catch (error) {
+    if (requestSeq === partitionRequestSeq && state.selectedPartition === name) {
+      const hero = document.getElementById("heroContent");
+      if (hero) {
+        hero.className = "empty-state text-sm text-text-muted";
+        hero.textContent = `Could not load ${name}: ${error instanceof Error ? error.message : "request failed"}`;
+      }
+    }
+    throw error;
+  }
   if (requestSeq !== partitionRequestSeq || state.selectedPartition !== name) {
     return;
   }
@@ -1011,7 +1034,9 @@ function renderPartitionDetail(): void {
 
   if (!detail) {
     hero.className = "loading-state text-sm text-text-muted";
-    hero.textContent = "Select a partition to inspect its current shape.";
+    hero.textContent = state.selectedPartition
+      ? `Loading ${state.selectedPartition}…`
+      : "Select a partition to inspect its current shape.";
     renderGlobalAttention();
     setDetailCardsVisible(false);
     renderPageChrome();
