@@ -16,6 +16,7 @@ const (
 	RunSucceeded        RunState = "succeeded"
 	RunFailed           RunState = "failed"
 	RunCancelled        RunState = "cancelled"
+	RunDenied           RunState = "denied"
 	RunTimedOut         RunState = "timed_out"
 )
 
@@ -43,6 +44,7 @@ type Run struct {
 	Results     []StepResult      `json:"results,omitempty"`
 	RequestedBy string            `json:"requestedBy,omitempty"`
 	ApprovedBy  string            `json:"approvedBy,omitempty"`
+	DeniedBy    string            `json:"deniedBy,omitempty"`
 	CancelledBy string            `json:"cancelledBy,omitempty"`
 	CreatedAt   time.Time         `json:"createdAt"`
 	UpdatedAt   time.Time         `json:"updatedAt"`
@@ -117,6 +119,17 @@ func (e *Engine) Cancel(run *Run, actor string) {
 	run.State = RunCancelled
 	run.CancelledBy = actor
 	run.UpdatedAt = e.now()
+}
+
+// Deny rejects a run waiting at an approval gate.
+func (e *Engine) Deny(run *Run, actor string) error {
+	if run.State != RunAwaitingApproval {
+		return fmt.Errorf("runbook: run is not awaiting approval")
+	}
+	run.State = RunDenied
+	run.DeniedBy = actor
+	run.UpdatedAt = e.now()
+	return nil
 }
 
 func (e *Engine) advance(ctx context.Context, rb *Runbook, run *Run) error {

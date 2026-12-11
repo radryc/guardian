@@ -68,6 +68,9 @@ type Worker struct {
 	WorkerID    string
 	Lease       time.Duration
 	Logger      *slog.Logger
+	// AutoApproveNonProd releases approval gates for runbooks whose guards do
+	// not declare environment=production.
+	AutoApproveNonProd bool
 }
 
 func (w *Worker) defaults() {
@@ -190,6 +193,14 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 			}
 			if runErr != nil {
 				w.Logger.Warn("runbook execution failed", "run", request.RunID, "error", runErr)
+			}
+			if run.State == RunAwaitingApproval && w.AutoApproveNonProd &&
+				!strings.EqualFold(strings.TrimSpace(rb.Guards.Environment), "production") {
+				if approveErr := engine.Approve(ctx, *rb, run, "auto"); approveErr != nil {
+					w.Logger.Warn("runbook auto-approval failed", "run", request.RunID, "error", approveErr)
+				} else {
+					w.Logger.Info("runbook run auto-approved", "run", run.ID, "runbook", run.RunbookID)
+				}
 			}
 		}
 		run.UpdatedAt = time.Now().UTC()
@@ -500,6 +511,54 @@ func (w *Worker) Approve(ctx context.Context, runID, approver string) (*Run, err
 		return run, err
 	}
 	w.Logger.Info("runbook run approved", "run", run.ID, "runbook", run.RunbookID, "approver", approver, "state", run.State)
+	return run, nil
+}
+
+// Deny rejects a run waiting at an approval gate.
+func (w *Worker) Deny(ctx context.Context, runID, actor string) (*Run, error) {
+	if strings.TrimSpace(actor) == "" {
+		return nil, errors.New("runbook: actor is required")
+	}
+	run, err := w.LoadRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	engine := w.Engine
+	if engine == nil {
+		engine = &Engine{}
+	}
+	if err := engine.Deny(run, actor); err != nil {
+		return run, err
+	}
+	if err := w.writeRun(ctx, run); err != nil {
+		return run, err
+	}
+	w.Logger.Info("runbook run denied", "run", run.ID, "runbook", run.RunbookID, "actor", actor)
+	return run, nil
+}
+
+// Cancel stops a running or waiting run.
+func (w *Worker) Cancel(ctx context.Context, runID, actor string) (*Run, error) {
+	if strings.TrimSpace(actor) == "" {
+		return nil, errors.New("runbook: actor is required")
+	}
+	run, err := w.LoadRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	switch run.State {
+	case RunSucceeded, RunFailed, RunCancelled, RunDenied, RunTimedOut:
+		return run, fmt.Errorf("runbook: run %s is already %s", runID, run.State)
+	}
+	engine := w.Engine
+	if engine == nil {
+		engine = &Engine{}
+	}
+	engine.Cancel(run, actor)
+	if err := w.writeRun(ctx, run); err != nil {
+		return run, err
+	}
+	w.Logger.Info("runbook run cancelled", "run", run.ID, "runbook", run.RunbookID, "actor", actor)
 	return run, nil
 }
 

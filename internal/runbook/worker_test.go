@@ -492,3 +492,107 @@ steps:
 		t.Fatalf("staging self-approval should be allowed: %v", err)
 	}
 }
+
+func TestWorkerDenyAndCancel(t *testing.T) {
+	store := workerTestStore(t)
+	body := `
+version: 1
+id: rb-deny
+name: Deny
+steps:
+  - { id: gate, action: approval }
+  - { id: n, action: notify }
+`
+	if err := store.WriteFile(context.Background(), "/runbooks/rb-deny.yaml", []byte(body), ""); err != nil {
+		t.Fatal(err)
+	}
+	worker := newWorker(store)
+	request, err := worker.Submit(context.Background(), RunRequest{RunbookID: "rb-deny"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := worker.RunOnce(context.Background()); err != nil || !processed {
+		t.Fatalf("processed=%v err=%v", processed, err)
+	}
+	if _, err := worker.Deny(context.Background(), request.RunID, ""); err == nil {
+		t.Fatal("deny without actor should fail")
+	}
+	run, err := worker.Deny(context.Background(), request.RunID, "alice")
+	if err != nil || run.State != RunDenied || run.DeniedBy != "alice" {
+		t.Fatalf("run=%+v err=%v", run, err)
+	}
+	if _, err := worker.Approve(context.Background(), request.RunID, "bob"); err == nil {
+		t.Fatal("approving a denied run should fail")
+	}
+	if _, err := worker.Cancel(context.Background(), request.RunID, "bob"); err == nil {
+		t.Fatal("cancelling a denied run should fail")
+	}
+
+	// A fresh run can be cancelled while awaiting approval.
+	request, err = worker.Submit(context.Background(), RunRequest{RunbookID: "rb-deny"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := worker.RunOnce(context.Background()); err != nil || !processed {
+		t.Fatalf("processed=%v err=%v", processed, err)
+	}
+	run, err = worker.Cancel(context.Background(), request.RunID, "carol")
+	if err != nil || run.State != RunCancelled || run.CancelledBy != "carol" {
+		t.Fatalf("run=%+v err=%v", run, err)
+	}
+}
+
+func TestWorkerAutoApproveNonProd(t *testing.T) {
+	store := workerTestStore(t)
+	body := `
+version: 1
+id: rb-auto
+name: Auto
+guards:
+  environment: staging
+steps:
+  - { id: gate, action: approval }
+  - { id: n, action: notify }
+`
+	if err := store.WriteFile(context.Background(), "/runbooks/rb-auto.yaml", []byte(body), ""); err != nil {
+		t.Fatal(err)
+	}
+	worker := newWorker(store)
+	worker.AutoApproveNonProd = true
+	request, err := worker.Submit(context.Background(), RunRequest{RunbookID: "rb-auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := worker.RunOnce(context.Background()); err != nil || !processed {
+		t.Fatalf("processed=%v err=%v", processed, err)
+	}
+	run, err := worker.LoadRun(context.Background(), request.RunID)
+	if err != nil || run.State != RunSucceeded || run.ApprovedBy != "auto" {
+		t.Fatalf("run=%+v err=%v", run, err)
+	}
+
+	prod := `
+version: 1
+id: rb-auto-prod
+name: Auto prod
+guards:
+  environment: production
+steps:
+  - { id: gate, action: approval }
+  - { id: n, action: notify }
+`
+	if err := store.WriteFile(context.Background(), "/runbooks/rb-auto-prod.yaml", []byte(prod), ""); err != nil {
+		t.Fatal(err)
+	}
+	request, err = worker.Submit(context.Background(), RunRequest{RunbookID: "rb-auto-prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := worker.RunOnce(context.Background()); err != nil || !processed {
+		t.Fatalf("processed=%v err=%v", processed, err)
+	}
+	run, err = worker.LoadRun(context.Background(), request.RunID)
+	if err != nil || run.State != RunAwaitingApproval {
+		t.Fatalf("production run=%+v err=%v", run, err)
+	}
+}

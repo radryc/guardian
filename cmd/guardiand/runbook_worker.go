@@ -23,13 +23,14 @@ const runbookPollInterval = 10 * time.Second
 func newRunbookWorker(store guardianapi.Store, principal string) *runbookpkg.Worker {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	return &runbookpkg.Worker{
-		Store:       runbookpkg.NewManagedStore(store, store, principal, "guardian runbook worker"),
-		Engine:      &runbookpkg.Engine{Executor: &inProcessRunbookExecutor{out: os.Stderr}},
-		RunbookRoot: "/.runbooks",
-		QueueRoot:   "/.queues/runbook",
-		StateRoot:   "/.runs/runbook",
-		WorkerID:    "guardiand",
-		Logger:      logger,
+		Store:              runbookpkg.NewManagedStore(store, store, principal, "guardian runbook worker"),
+		Engine:             &runbookpkg.Engine{Executor: &inProcessRunbookExecutor{out: os.Stderr}},
+		RunbookRoot:        "/.runbooks",
+		QueueRoot:          "/.queues/runbook",
+		StateRoot:          "/.runs/runbook",
+		WorkerID:           "guardiand",
+		Logger:             logger,
+		AutoApproveNonProd: strings.EqualFold(strings.TrimSpace(os.Getenv("GUARDIAN_RUNBOOK_AUTO_APPROVE_NONPROD")), "true"),
 	}
 }
 

@@ -105,6 +105,10 @@ func (s *Server) handleRunbookRoute(w http.ResponseWriter, r *http.Request) {
 			s.handleRunbookRunGet(w, r, runID)
 		case len(parts) == 3 && parts[2] == "approve" && r.Method == http.MethodPost:
 			s.handleRunbookRunApprove(w, r, runID)
+		case len(parts) == 3 && parts[2] == "deny" && r.Method == http.MethodPost:
+			s.handleRunbookRunStop(w, r, runID, "deny")
+		case len(parts) == 3 && parts[2] == "cancel" && r.Method == http.MethodPost:
+			s.handleRunbookRunStop(w, r, runID, "cancel")
 		default:
 			http.NotFound(w, r)
 		}
@@ -236,6 +240,42 @@ func (s *Server) handleRunbookRunApprove(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusAccepted, request)
+}
+
+func (s *Server) handleRunbookRunStop(w http.ResponseWriter, r *http.Request, runID, action string) {
+	run, err := s.runbooks.LoadRun(r.Context(), runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	if !s.canRunRunbook(r.Context(), run.Partition) {
+		writeError(w, http.StatusForbidden, fmt.Errorf("not allowed to %s this run", action))
+		return
+	}
+	var req runbookApproveRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("decode %s: %w", action, err))
+			return
+		}
+	}
+	actor := strings.TrimSpace(req.Approver)
+	if actor == "" {
+		actor = requestPrincipal(r)
+	}
+	if actor == "" {
+		actor = "ui"
+	}
+	if action == "deny" {
+		run, err = s.runbooks.Deny(r.Context(), runID, actor)
+	} else {
+		run, err = s.runbooks.Cancel(r.Context(), runID, actor)
+	}
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
 }
 
 func (s *Server) canRunRunbook(ctx context.Context, partition string) bool {

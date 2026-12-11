@@ -82,6 +82,16 @@ export function initRunbooksPanel(onError: (error: any) => void): void {
       approveRun(approve.dataset.runbookApprove ?? "").catch(errorHandler);
       return;
     }
+    const deny = (event.target as HTMLElement).closest<HTMLElement>("[data-runbook-deny]");
+    if (deny) {
+      stopRun(deny.dataset.runbookDeny ?? "", "deny").catch(errorHandler);
+      return;
+    }
+    const cancel = (event.target as HTMLElement).closest<HTMLElement>("[data-runbook-cancel]");
+    if (cancel) {
+      stopRun(cancel.dataset.runbookCancel ?? "", "cancel").catch(errorHandler);
+      return;
+    }
     const toggle = (event.target as HTMLElement).closest<HTMLElement>("[data-runbook-expand]");
     if (!toggle) return;
     const runID = toggle.dataset.runbookExpand ?? "";
@@ -236,7 +246,11 @@ function renderRuns(): void {
   container.innerHTML = `<div class="divide-y divide-border">${runs.map((run) => {
     const expanded = expandedRuns.has(run.id);
     const approve = run.state === "awaiting_approval"
-      ? `<button class="btn-ghost" type="button" data-runbook-approve="${escapeAttr(run.id)}">Approve</button>`
+      ? `<button class="btn-ghost" type="button" data-runbook-approve="${escapeAttr(run.id)}">Approve</button>
+         <button class="btn-ghost" type="button" data-runbook-deny="${escapeAttr(run.id)}">Deny</button>`
+      : "";
+    const cancel = ["queued", "running", "awaiting_approval"].includes(run.state)
+      ? `<button class="btn-ghost" type="button" data-runbook-cancel="${escapeAttr(run.id)}">Cancel</button>`
       : "";
     return `<div class="py-2">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -249,7 +263,7 @@ function renderRuns(): void {
         ${stateBadge(run.state)}
         <span class="text-[11.5px] text-text-muted">${escapeHtml(formatDateTime(run.createdAt))}</span>
         ${run.approvedBy ? `<span class="text-[11.5px] text-text-muted">approved by ${escapeHtml(run.approvedBy)}</span>` : ""}
-        <span class="ml-auto">${approve}</span>
+        <span class="ml-auto flex items-center gap-1.5">${approve}${cancel}</span>
       </div>
       ${expanded ? renderStepTimeline(run) : ""}
     </div>`;
@@ -294,6 +308,17 @@ async function runSelected(): Promise<void> {
     body: JSON.stringify({ parameters }),
   });
   toast(`Queued ${request.runId}`, "success");
+  await load(true);
+}
+
+async function stopRun(runID: string, action: "deny" | "cancel"): Promise<void> {
+  if (!runID) return;
+  await fetchJSON(`/api/runbooks/runs/${encodeURIComponent(runID)}/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  toast(`Run ${runID} ${action === "deny" ? "denied" : "cancelled"}`, "success");
   await load(true);
 }
 

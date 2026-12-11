@@ -43,6 +43,10 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return workerCommand(args[1:], stdout, stderr)
 	case "approve":
 		return approveCommand(args[1:], stdout, stderr)
+	case "deny":
+		return stopRunCommand("deny", args[1:], stdout, stderr)
+	case "cancel":
+		return stopRunCommand("cancel", args[1:], stdout, stderr)
 	case "runs":
 		return runsCommand(args[1:], stdout, stderr)
 	case "runbooks":
@@ -69,6 +73,7 @@ func usage(w io.Writer) {
       [--state-dir /.runs/runbook] [--lease 5m] [--allow-writes]
   guardian-runbook submit --store-dir DIR --runbook ID [--param key=value]...
   guardian-runbook approve --store-dir DIR --run ID --approver NAME
+  guardian-runbook deny|cancel --store-dir DIR --run ID --actor NAME
   guardian-runbook runs --store-dir DIR [--format text|json]
   guardian-runbook runbooks --store-dir DIR [--format text|json]
 `)
@@ -194,6 +199,7 @@ type cliWorkerConfig struct {
 	monofsToken  string
 	allowWrites  bool
 	executorOut  io.Writer
+	autoApprove  bool
 }
 
 func newCLIWorker(cfg cliWorkerConfig, stdout, stderr io.Writer) *runbook.Worker {
@@ -208,14 +214,15 @@ func newCLIWorker(cfg cliWorkerConfig, stdout, stderr io.Writer) *runbook.Worker
 		monofsToken: cfg.monofsToken, allowWrites: cfg.allowWrites,
 	}
 	return &runbook.Worker{
-		Store:       &runbook.FSStore{Dir: cfg.storeDir},
-		Engine:      &runbook.Engine{Executor: executor},
-		QueueRoot:   cfg.queueDir,
-		RunbookRoot: cfg.runbookDir,
-		StateRoot:   cfg.stateDir,
-		WorkerID:    cfg.workerID,
-		Lease:       cfg.lease,
-		Logger:      logger,
+		Store:              &runbook.FSStore{Dir: cfg.storeDir},
+		Engine:             &runbook.Engine{Executor: executor},
+		QueueRoot:          cfg.queueDir,
+		RunbookRoot:        cfg.runbookDir,
+		StateRoot:          cfg.stateDir,
+		WorkerID:           cfg.workerID,
+		Lease:              cfg.lease,
+		Logger:             logger,
+		AutoApproveNonProd: cfg.autoApprove,
 	}
 }
 
@@ -236,6 +243,7 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 	monofsRouter := flags.String("monofs-router", os.Getenv("GUARDIAN_MONOFS_ROUTER"), "MonoFS router for guardianctl")
 	monofsToken := flags.String("monofs-token", os.Getenv("GUARDIAN_MONOFS_TOKEN"), "MonoFS token for guardianctl (passed by env)")
 	allowWrites := flags.Bool("allow-writes", false, "allow guardian.reconcile/rollback actions")
+	autoApprove := flags.Bool("auto-approve-non-prod", false, "release approval gates for non-production runbooks")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -248,6 +256,7 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 		stateDir: *stateDir, workerID: *workerID, lease: *lease,
 		dryRun: *dryRun, doctorToken: *doctorToken, guardianctl: *guardianctlPath,
 		monofsRouter: *monofsRouter, monofsToken: *monofsToken, allowWrites: *allowWrites,
+		autoApprove: *autoApprove,
 	}, stdout, stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -306,6 +315,43 @@ func approveCommand(args []string, stdout, stderr io.Writer) int {
 	run, err := worker.Approve(context.Background(), *runID, *approver)
 	if err != nil {
 		fmt.Fprintf(stderr, "approve: %v\n", err)
+		if run != nil {
+			printRun(stdout, run, *format)
+		}
+		return 1
+	}
+	printRun(stdout, run, *format)
+	return 0
+}
+
+func stopRunCommand(action string, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet(action, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	storeDir := flags.String("store-dir", "", "filesystem store root")
+	runID := flags.String("run", "", "run id")
+	actor := flags.String("actor", "", "actor identity")
+	runbookDir := flags.String("runbook-dir", "/.runbooks", "logical runbook directory")
+	stateDir := flags.String("state-dir", "/.runs/runbook", "logical run state directory")
+	format := flags.String("format", "text", "text|json")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *storeDir == "" || *runID == "" || *actor == "" {
+		fmt.Fprintln(stderr, "--store-dir, --run, and --actor are required")
+		return 2
+	}
+	worker := newCLIWorker(cliWorkerConfig{storeDir: *storeDir, runbookDir: *runbookDir, stateDir: *stateDir}, stdout, stderr)
+	var (
+		run *runbook.Run
+		err error
+	)
+	if action == "deny" {
+		run, err = worker.Deny(context.Background(), *runID, *actor)
+	} else {
+		run, err = worker.Cancel(context.Background(), *runID, *actor)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", action, err)
 		if run != nil {
 			printRun(stdout, run, *format)
 		}

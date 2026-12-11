@@ -142,3 +142,42 @@ func TestRunbooksAPINotFound(t *testing.T) {
 		t.Fatalf("run missing = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRunbooksAPIDenyAndCancel(t *testing.T) {
+	srv, store := newRegistryTestServer(t)
+	seedRunbook(t, store, "ui-approval.yaml", uiApprovalRunbookBody)
+	submit := func() string {
+		rec := registryRequest(t, srv, http.MethodPost, "/api/runbooks/ui-approval/run", nil)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("run: %d %s", rec.Code, rec.Body.String())
+		}
+		var request struct {
+			RunID string `json:"runId"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &request)
+		if processed, err := srv.runbooks.RunOnce(context.Background()); err != nil || !processed {
+			t.Fatalf("worker processed=%v err=%v", processed, err)
+		}
+		return request.RunID
+	}
+
+	runID := submit()
+	rec := registryRequest(t, srv, http.MethodPost, "/api/runbooks/runs/"+runID+"/deny", map[string]any{"approver": "alice"})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state": "denied"`) {
+		t.Fatalf("deny: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = registryRequest(t, srv, http.MethodPost, "/api/runbooks/runs/"+runID+"/approve", map[string]any{"approver": "bob"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("approve denied run: %d %s", rec.Code, rec.Body.String())
+	}
+
+	runID = submit()
+	rec = registryRequest(t, srv, http.MethodPost, "/api/runbooks/runs/"+runID+"/cancel", map[string]any{"approver": "bob"})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state": "cancelled"`) {
+		t.Fatalf("cancel: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = registryRequest(t, srv, http.MethodPost, "/api/runbooks/runs/"+runID+"/cancel", map[string]any{"approver": "bob"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("second cancel: %d %s", rec.Code, rec.Body.String())
+	}
+}

@@ -401,3 +401,44 @@ func TestSubmitParamValidation(t *testing.T) {
 		t.Fatalf("stderr=%s", errOut.String())
 	}
 }
+
+func TestDenyAndCancelCommands(t *testing.T) {
+	dir := setupStore(t)
+	queue := func() string {
+		var out, errOut bytes.Buffer
+		if code := realMain([]string{"submit", "--store-dir", dir, "--runbook", "rb-approve", "--format", "json"}, &out, &errOut); code != 0 {
+			t.Fatalf("submit code=%d stderr=%s", code, errOut.String())
+		}
+		var request struct {
+			RunID string `json:"runId"`
+		}
+		_ = json.Unmarshal(out.Bytes(), &request)
+		out.Reset()
+		if code := realMain([]string{"worker", "--store-dir", dir, "--once"}, &out, &errOut); code != 0 {
+			t.Fatalf("worker code=%d stderr=%s", code, errOut.String())
+		}
+		return request.RunID
+	}
+
+	first := queue()
+	var out, errOut bytes.Buffer
+	if code := realMain([]string{"deny", "--store-dir", dir, "--run", first, "--actor", "alice", "--format", "json"}, &out, &errOut); code != 0 {
+		t.Fatalf("deny code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"state":"denied"`) || !strings.Contains(out.String(), `"deniedBy":"alice"`) {
+		t.Fatalf("deny out=%s", out.String())
+	}
+
+	second := queue()
+	out.Reset()
+	errOut.Reset()
+	if code := realMain([]string{"cancel", "--store-dir", dir, "--run", second, "--actor", "bob", "--format", "json"}, &out, &errOut); code != 0 {
+		t.Fatalf("cancel code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"state":"cancelled"`) || !strings.Contains(out.String(), `"cancelledBy":"bob"`) {
+		t.Fatalf("cancel out=%s", out.String())
+	}
+	if code := realMain([]string{"cancel", "--store-dir", dir, "--run", second, "--actor", "bob"}, &out, &errOut); code != 1 {
+		t.Fatalf("second cancel code=%d", code)
+	}
+}
