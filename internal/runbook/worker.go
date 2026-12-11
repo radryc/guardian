@@ -40,6 +40,9 @@ type RunRequest struct {
 	Parameters  map[string]string `json:"parameters,omitempty"`
 	RequestedBy string            `json:"requestedBy,omitempty"`
 	RequestedAt time.Time         `json:"requestedAt,omitempty"`
+	// ApprovedBy turns this request into an approval event for an existing run
+	// instead of a new run. The worker resumes the run from its approval gate.
+	ApprovedBy string `json:"approvedBy,omitempty"`
 }
 
 type claimRecord struct {
@@ -120,6 +123,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		if err := json.Unmarshal(requestData, &request); err != nil {
 			w.Logger.Warn("runbook request is invalid", "path", requestPath, "error", err)
 			_ = w.Store.DeleteFile(ctx, requestPath)
+			_ = w.Store.DeleteFile(ctx, w.QueueRoot+"/"+runID+".claim")
 			continue
 		}
 		if request.RunID == "" {
@@ -127,6 +131,20 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		}
 		if request.Tenant == "" {
 			request.Tenant = "default"
+		}
+
+		if request.ApprovedBy != "" {
+			if _, err := w.Approve(ctx, request.RunID, request.ApprovedBy); err != nil {
+				w.Logger.Warn("runbook approval failed", "run", request.RunID, "error", err)
+				_ = w.Store.DeleteFile(ctx, requestPath)
+				_ = w.Store.DeleteFile(ctx, w.QueueRoot+"/"+runID+".claim")
+				return true, nil
+			}
+			if err := w.Store.DeleteFile(ctx, requestPath); err != nil {
+				w.Logger.Warn("remove approval request failed", "run", request.RunID, "error", err)
+			}
+			_ = w.Store.DeleteFile(ctx, w.QueueRoot+"/"+runID+".claim")
+			return true, nil
 		}
 
 		run := &Run{
@@ -172,6 +190,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		if err := w.Store.DeleteFile(ctx, requestPath); err != nil {
 			w.Logger.Warn("remove completed runbook request failed", "run", request.RunID, "error", err)
 		}
+		_ = w.Store.DeleteFile(ctx, w.QueueRoot+"/"+runID+".claim")
 		w.Logger.Info("runbook run finished", "run", run.ID, "runbook", run.RunbookID, "state", run.State)
 		return true, nil
 	}
@@ -208,7 +227,9 @@ func (w *Worker) claim(ctx context.Context, runID string) error {
 	} else if !errors.Is(err, ErrConflict) && !isExists(err) {
 		return err
 	}
-	// A stale claim may be replaced. A live claim is skipped.
+	// A stale claim may be replaced. A live claim is skipped. Replace with a
+	// compare-and-set on the claim we read so two workers cannot both take over
+	// the same stale lease.
 	existing, err := w.Store.ReadFile(ctx, claimPath)
 	if err != nil {
 		return err
@@ -221,7 +242,7 @@ func (w *Worker) claim(ctx context.Context, runID string) error {
 		return ErrConflict
 	}
 	data, _ = json.Marshal(claim)
-	return w.Store.WriteFile(ctx, claimPath, data, "")
+	return w.Store.WriteFile(ctx, claimPath, data, Checksum(existing))
 }
 
 func isExists(err error) bool {
@@ -256,6 +277,218 @@ func (w *Worker) writeRun(ctx context.Context, run *Run) error {
 		return err
 	}
 	return w.Store.WriteFile(ctx, w.StateRoot+"/"+run.ID+".json", data, "")
+}
+
+// LoadRunbook reads and validates a runbook from the runbook root.
+func (w *Worker) LoadRunbook(ctx context.Context, runbookID string) (*Runbook, error) {
+	w.defaults()
+	if w.Store == nil {
+		return nil, errors.New("runbook: worker store is required")
+	}
+	return w.loadRunbook(ctx, runbookID)
+}
+
+// LoadRun reads one persisted run.
+func (w *Worker) LoadRun(ctx context.Context, runID string) (*Run, error) {
+	w.defaults()
+	if w.Store == nil {
+		return nil, errors.New("runbook: worker store is required")
+	}
+	if err := validRunID(runID); err != nil {
+		return nil, err
+	}
+	data, err := w.Store.ReadFile(ctx, w.StateRoot+"/"+runID+".json")
+	if err != nil {
+		return nil, err
+	}
+	var run Run
+	if err := json.Unmarshal(data, &run); err != nil {
+		return nil, fmt.Errorf("decode run %s: %w", runID, err)
+	}
+	return &run, nil
+}
+
+// ListRuns returns persisted runs newest-first.
+func (w *Worker) ListRuns(ctx context.Context) ([]Run, error) {
+	w.defaults()
+	if w.Store == nil {
+		return nil, errors.New("runbook: worker store is required")
+	}
+	entries, err := w.Store.ListDir(ctx, w.StateRoot)
+	if err != nil {
+		return nil, err
+	}
+	runs := make([]Run, 0, len(entries))
+	for _, name := range entries {
+		if !strings.HasSuffix(name, ".json") || strings.Contains(name, "/") {
+			continue
+		}
+		data, err := w.Store.ReadFile(ctx, w.StateRoot+"/"+name)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		var run Run
+		if err := json.Unmarshal(data, &run); err != nil {
+			continue
+		}
+		runs = append(runs, run)
+	}
+	sort.Slice(runs, func(i, j int) bool {
+		if runs[i].CreatedAt.Equal(runs[j].CreatedAt) {
+			return runs[i].ID > runs[j].ID
+		}
+		return runs[i].CreatedAt.After(runs[j].CreatedAt)
+	})
+	return runs, nil
+}
+
+// ListRunbooks returns every valid runbook in the runbook root.
+func (w *Worker) ListRunbooks(ctx context.Context) ([]Runbook, error) {
+	w.defaults()
+	if w.Store == nil {
+		return nil, errors.New("runbook: worker store is required")
+	}
+	entries, err := w.Store.ListDir(ctx, w.RunbookRoot)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(entries)
+	seen := map[string]bool{}
+	runbooks := make([]Runbook, 0, len(entries))
+	for _, name := range entries {
+		if strings.Contains(name, "/") {
+			continue
+		}
+		ext := filepath.Ext(name)
+		switch ext {
+		case ".yaml", ".yml", ".json":
+		default:
+			continue
+		}
+		id := strings.TrimSuffix(name, ext)
+		if seen[id] {
+			continue
+		}
+		rb, err := w.loadRunbook(ctx, id)
+		if err != nil {
+			w.Logger.Warn("skipping invalid runbook", "runbook", id, "error", err)
+			continue
+		}
+		seen[id] = true
+		runbooks = append(runbooks, *rb)
+	}
+	return runbooks, nil
+}
+
+// Submit enqueues a run request. The caller supplies the runbook ID and
+// parameters; Submit assigns the run ID and request timestamp.
+func (w *Worker) Submit(ctx context.Context, request RunRequest) (*RunRequest, error) {
+	w.defaults()
+	if w.Store == nil {
+		return nil, errors.New("runbook: worker store is required")
+	}
+	if strings.TrimSpace(request.RunbookID) == "" {
+		return nil, errors.New("runbook: runbook id is required")
+	}
+	if request.RunID == "" {
+		request.RunID = fmt.Sprintf("run-%d", time.Now().UTC().UnixNano())
+	}
+	if err := validRunID(request.RunID); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(request.Tenant) == "" {
+		request.Tenant = "default"
+	}
+	request.RequestedAt = time.Now().UTC()
+	data, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.Store.WriteFile(ctx, w.QueueRoot+"/"+request.RunID+".json", data, "absent"); err != nil {
+		return nil, err
+	}
+	return &request, nil
+}
+
+// SubmitApproval queues an approval event so the worker (which owns action
+// execution) resumes the run. It is the asynchronous counterpart to Approve.
+func (w *Worker) SubmitApproval(ctx context.Context, runID, approver string) (*RunRequest, error) {
+	if strings.TrimSpace(approver) == "" {
+		return nil, errors.New("runbook: approver is required")
+	}
+	run, err := w.LoadRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.State != RunAwaitingApproval {
+		return nil, fmt.Errorf("runbook: run %s is %s, not awaiting approval", runID, run.State)
+	}
+	request := RunRequest{
+		RunID: run.ID, RunbookID: run.RunbookID, Tenant: run.Tenant,
+		Partition: run.Partition, ApprovedBy: approver,
+		RequestedAt: time.Now().UTC(),
+	}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.Store.WriteFile(ctx, w.QueueRoot+"/"+request.RunID+".json", data, ""); err != nil {
+		return nil, err
+	}
+	return &request, nil
+}
+
+// Approve resumes a run waiting at an approval gate and persists the result.
+func (w *Worker) Approve(ctx context.Context, runID, approver string) (*Run, error) {
+	if strings.TrimSpace(approver) == "" {
+		return nil, errors.New("runbook: approver is required")
+	}
+	run, err := w.LoadRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.State != RunAwaitingApproval {
+		return run, fmt.Errorf("runbook: run %s is %s, not awaiting approval", runID, run.State)
+	}
+	rb, err := w.loadRunbook(ctx, run.RunbookID)
+	if err != nil {
+		return run, err
+	}
+	engine := w.Engine
+	if engine == nil {
+		engine = &Engine{}
+	}
+	if err := engine.Approve(ctx, *rb, run, approver); err != nil {
+		return run, err
+	}
+	run.UpdatedAt = time.Now().UTC()
+	if err := w.writeRun(ctx, run); err != nil {
+		return run, err
+	}
+	w.Logger.Info("runbook run approved", "run", run.ID, "runbook", run.RunbookID, "approver", approver, "state", run.State)
+	return run, nil
+}
+
+func validRunID(runID string) error {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return errors.New("runbook: run id is required")
+	}
+	if runID == "." || runID == ".." || strings.ContainsAny(runID, "/\\") {
+		return fmt.Errorf("runbook: invalid run id %q", runID)
+	}
+	for _, r := range runID {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '_', r == '.':
+		default:
+			return fmt.Errorf("runbook: invalid run id %q", runID)
+		}
+	}
+	return nil
 }
 
 // FSStore is a filesystem-backed QueueStore for the CLI and tests. Paths are

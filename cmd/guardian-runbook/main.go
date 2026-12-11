@@ -41,6 +41,14 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return runCommand(args[1:], stdout, stderr)
 	case "worker":
 		return workerCommand(args[1:], stdout, stderr)
+	case "approve":
+		return approveCommand(args[1:], stdout, stderr)
+	case "runs":
+		return runsCommand(args[1:], stdout, stderr)
+	case "runbooks":
+		return runbooksCommand(args[1:], stdout, stderr)
+	case "submit":
+		return submitCommand(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -59,6 +67,10 @@ func usage(w io.Writer) {
   guardian-runbook worker --store-dir DIR [--once] [--interval 5s]
       [--runbook-dir /.pipelines/runbooks] [--queue-dir /.queues/runbook]
       [--state-dir /.runs/runbook] [--lease 5m] [--allow-writes]
+  guardian-runbook submit --store-dir DIR --runbook ID [--param key=value]...
+  guardian-runbook approve --store-dir DIR --run ID --approver NAME
+  guardian-runbook runs --store-dir DIR [--format text|json]
+  guardian-runbook runbooks --store-dir DIR [--format text|json]
 `)
 }
 
@@ -168,6 +180,45 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+type cliWorkerConfig struct {
+	storeDir     string
+	runbookDir   string
+	queueDir     string
+	stateDir     string
+	workerID     string
+	lease        time.Duration
+	dryRun       bool
+	doctorToken  string
+	guardianctl  string
+	monofsRouter string
+	monofsToken  string
+	allowWrites  bool
+	executorOut  io.Writer
+}
+
+func newCLIWorker(cfg cliWorkerConfig, stdout, stderr io.Writer) *runbook.Worker {
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	executorOut := cfg.executorOut
+	if executorOut == nil {
+		executorOut = stdout
+	}
+	executor := &localExecutor{
+		dryRun: cfg.dryRun, out: executorOut, doctorToken: cfg.doctorToken,
+		guardianctl: cfg.guardianctl, monofsRouter: cfg.monofsRouter,
+		monofsToken: cfg.monofsToken, allowWrites: cfg.allowWrites,
+	}
+	return &runbook.Worker{
+		Store:       &runbook.FSStore{Dir: cfg.storeDir},
+		Engine:      &runbook.Engine{Executor: executor},
+		QueueRoot:   cfg.queueDir,
+		RunbookRoot: cfg.runbookDir,
+		StateRoot:   cfg.stateDir,
+		WorkerID:    cfg.workerID,
+		Lease:       cfg.lease,
+		Logger:      logger,
+	}
+}
+
 func workerCommand(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("worker", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -192,22 +243,12 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--store-dir is required")
 		return 2
 	}
-	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	executor := &localExecutor{
-		dryRun: *dryRun, out: stdout, doctorToken: *doctorToken,
-		guardianctl: *guardianctlPath, monofsRouter: *monofsRouter,
-		monofsToken: *monofsToken, allowWrites: *allowWrites,
-	}
-	worker := &runbook.Worker{
-		Store:       &runbook.FSStore{Dir: *storeDir},
-		Engine:      &runbook.Engine{Executor: executor},
-		QueueRoot:   *queueDir,
-		RunbookRoot: *runbookDir,
-		StateRoot:   *stateDir,
-		WorkerID:    *workerID,
-		Lease:       *lease,
-		Logger:      logger,
-	}
+	worker := newCLIWorker(cliWorkerConfig{
+		storeDir: *storeDir, runbookDir: *runbookDir, queueDir: *queueDir,
+		stateDir: *stateDir, workerID: *workerID, lease: *lease,
+		dryRun: *dryRun, doctorToken: *doctorToken, guardianctl: *guardianctlPath,
+		monofsRouter: *monofsRouter, monofsToken: *monofsToken, allowWrites: *allowWrites,
+	}, stdout, stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *once {
@@ -225,6 +266,165 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "worker: %v\n", err)
 		return 1
 	}
+	return 0
+}
+
+func approveCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("approve", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	storeDir := flags.String("store-dir", "", "filesystem store root")
+	runID := flags.String("run", "", "run id to approve")
+	approver := flags.String("approver", "", "approver identity")
+	runbookDir := flags.String("runbook-dir", "/.pipelines/runbooks", "logical runbook directory")
+	stateDir := flags.String("state-dir", "/.runs/runbook", "logical run state directory")
+	format := flags.String("format", "text", "text|json")
+	dryRun := flags.Bool("dry-run", false, "execute resumed steps without side effects")
+	doctorToken := flags.String("doctor-token", os.Getenv("DOCTOR_QUERY_TOKEN"), "bearer token for doctor.query")
+	guardianctlPath := flags.String("guardianctl", "guardianctl", "guardianctl binary for guardian actions")
+	monofsRouter := flags.String("monofs-router", os.Getenv("GUARDIAN_MONOFS_ROUTER"), "MonoFS router for guardianctl")
+	monofsToken := flags.String("monofs-token", os.Getenv("GUARDIAN_MONOFS_TOKEN"), "MonoFS token for guardianctl (passed by env)")
+	allowWrites := flags.Bool("allow-writes", false, "allow guardian.reconcile/rollback actions")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *storeDir == "" || *runID == "" || *approver == "" {
+		fmt.Fprintln(stderr, "--store-dir, --run, and --approver are required")
+		return 2
+	}
+	executorOut := stdout
+	if strings.EqualFold(*format, "json") {
+		// Keep stdout machine-readable: side-effect notices (notify) go to
+		// stderr when the run itself is emitted as JSON.
+		executorOut = stderr
+	}
+	worker := newCLIWorker(cliWorkerConfig{
+		storeDir: *storeDir, runbookDir: *runbookDir, stateDir: *stateDir,
+		dryRun: *dryRun, doctorToken: *doctorToken, guardianctl: *guardianctlPath,
+		monofsRouter: *monofsRouter, monofsToken: *monofsToken, allowWrites: *allowWrites,
+		executorOut: executorOut,
+	}, stdout, stderr)
+	run, err := worker.Approve(context.Background(), *runID, *approver)
+	if err != nil {
+		fmt.Fprintf(stderr, "approve: %v\n", err)
+		if run != nil {
+			printRun(stdout, run, *format)
+		}
+		return 1
+	}
+	printRun(stdout, run, *format)
+	return 0
+}
+
+func runsCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("runs", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	storeDir := flags.String("store-dir", "", "filesystem store root")
+	stateDir := flags.String("state-dir", "/.runs/runbook", "logical run state directory")
+	format := flags.String("format", "text", "text|json")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *storeDir == "" {
+		fmt.Fprintln(stderr, "--store-dir is required")
+		return 2
+	}
+	worker := newCLIWorker(cliWorkerConfig{storeDir: *storeDir, stateDir: *stateDir}, stdout, stderr)
+	runs, err := worker.ListRuns(context.Background())
+	if err != nil {
+		fmt.Fprintf(stderr, "runs: %v\n", err)
+		return 1
+	}
+	if strings.EqualFold(*format, "json") {
+		_ = json.NewEncoder(stdout).Encode(runs)
+		return 0
+	}
+	if len(runs) == 0 {
+		fmt.Fprintln(stdout, "no runs")
+		return 0
+	}
+	fmt.Fprintf(stdout, "%-28s %-18s %-18s %-12s %s\n", "RUN", "RUNBOOK", "STATE", "APPROVED BY", "CREATED")
+	for _, run := range runs {
+		fmt.Fprintf(stdout, "%-28s %-18s %-18s %-12s %s\n",
+			run.ID, run.RunbookID, run.State, run.ApprovedBy, run.CreatedAt.Format(time.RFC3339))
+	}
+	return 0
+}
+
+func runbooksCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("runbooks", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	storeDir := flags.String("store-dir", "", "filesystem store root")
+	runbookDir := flags.String("runbook-dir", "/.pipelines/runbooks", "logical runbook directory")
+	format := flags.String("format", "text", "text|json")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *storeDir == "" {
+		fmt.Fprintln(stderr, "--store-dir is required")
+		return 2
+	}
+	worker := newCLIWorker(cliWorkerConfig{storeDir: *storeDir, runbookDir: *runbookDir}, stdout, stderr)
+	runbooks, err := worker.ListRunbooks(context.Background())
+	if err != nil {
+		fmt.Fprintf(stderr, "runbooks: %v\n", err)
+		return 1
+	}
+	if strings.EqualFold(*format, "json") {
+		_ = json.NewEncoder(stdout).Encode(runbooks)
+		return 0
+	}
+	if len(runbooks) == 0 {
+		fmt.Fprintln(stdout, "no runbooks")
+		return 0
+	}
+	fmt.Fprintf(stdout, "%-24s %-30s %-18s %s\n", "ID", "NAME", "PARTITION", "STEPS")
+	for _, rb := range runbooks {
+		fmt.Fprintf(stdout, "%-24s %-30s %-18s %d\n", rb.ID, rb.Name, rb.Partition, len(rb.Steps))
+	}
+	return 0
+}
+
+func submitCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("submit", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	storeDir := flags.String("store-dir", "", "filesystem store root")
+	runbookID := flags.String("runbook", "", "runbook id to run")
+	tenant := flags.String("tenant", "default", "tenant")
+	partition := flags.String("partition", "", "partition override")
+	requestedBy := flags.String("requested-by", "", "requesting identity")
+	format := flags.String("format", "text", "text|json")
+	var params stringList
+	flags.Var(&params, "param", "parameter key=value (repeatable)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *storeDir == "" || *runbookID == "" {
+		fmt.Fprintln(stderr, "--store-dir and --runbook are required")
+		return 2
+	}
+	values := make(map[string]string, len(params))
+	for _, pair := range params {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok || strings.TrimSpace(key) == "" {
+			fmt.Fprintf(stderr, "invalid --param %q (want key=value)\n", pair)
+			return 2
+		}
+		values[strings.TrimSpace(key)] = value
+	}
+	worker := newCLIWorker(cliWorkerConfig{storeDir: *storeDir}, stdout, stderr)
+	request, err := worker.Submit(context.Background(), runbook.RunRequest{
+		RunbookID: *runbookID, Tenant: *tenant, Partition: *partition,
+		Parameters: values, RequestedBy: *requestedBy,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "submit: %v\n", err)
+		return 1
+	}
+	if strings.EqualFold(*format, "json") {
+		_ = json.NewEncoder(stdout).Encode(request)
+		return 0
+	}
+	fmt.Fprintf(stdout, "queued run %s runbook=%s tenant=%s\n", request.RunID, request.RunbookID, request.Tenant)
 	return 0
 }
 

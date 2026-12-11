@@ -32,6 +32,7 @@ import (
 	"github.com/radryc/guardian/internal/orchestrator/dispatcher"
 	"github.com/radryc/guardian/internal/orchestrator/reconciler"
 	"github.com/radryc/guardian/internal/paths"
+	runbookpkg "github.com/radryc/guardian/internal/runbook"
 	"github.com/radryc/guardian/internal/versioning/revisions"
 	"github.com/radryc/guardian/pkg/guardianapi"
 	"github.com/radryc/monofs/pkg/audit"
@@ -136,6 +137,7 @@ type Server struct {
 	enableHSTS               bool
 	auditEmitter             audit.Emitter
 	displayProfiles          *displaypkg.Service
+	runbooks                 *runbookpkg.Worker
 	index                    *template.Template
 	static                   http.Handler
 	mux                      http.Handler
@@ -354,7 +356,13 @@ func New(opts Options) (*Server, error) {
 		enableHSTS:               opts.EnableHSTS,
 		auditEmitter:             opts.AuditEmitter,
 		displayProfiles:          opts.DisplayProfiles,
-		index:                    index,
+		runbooks: &runbookpkg.Worker{
+			Store:       runbookpkg.NewManagedStore(opts.Store, opts.Store, strings.TrimSpace(opts.PrincipalID), "runbook ui"),
+			RunbookRoot: "/.pipelines/runbooks",
+			QueueRoot:   "/.queues/runbook",
+			StateRoot:   "/.runs/runbook",
+		},
+		index: index,
 		static:                   http.StripPrefix("/static/", http.FileServer(http.FS(staticRoot))),
 	}
 	if s.flowEvaluator == nil {
@@ -583,6 +591,11 @@ func (s *Server) authorizeMutation(r *http.Request) bool {
 	if strings.HasPrefix(r.URL.Path, "/api/rollouts/") {
 		return s.authorizeRolloutMutation(r)
 	}
+	// Runbook mutations are platform metadata. The handler additionally scopes
+	// execution to the runbook's partition when one is declared.
+	if strings.HasPrefix(r.URL.Path, "/api/runbooks") {
+		return s.access.CanModifyAny(r.Context())
+	}
 	if name, ok := partitionFromAPIPath(r.URL.Path); ok {
 		return s.access.CanModify(r.Context(), name)
 	}
@@ -703,6 +716,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/aws/unmanaged/", s.handleUnmanagedRoute)
 	mux.HandleFunc("/api/sets", s.handleSets)
 	mux.HandleFunc("/api/sets/", s.handleSetRoute)
+	mux.HandleFunc("/api/runbooks", s.handleRunbooks)
+	mux.HandleFunc("/api/runbooks/", s.handleRunbookRoute)
 	mux.HandleFunc("/api/display-profiles", s.handleDisplayProfiles)
 	mux.HandleFunc("/api/display-profiles/", s.handleDisplayProfileRoute)
 	return mux

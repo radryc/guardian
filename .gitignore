@@ -17,6 +17,8 @@ Thumbs.db
 /forge
 /bin/forge
 /guardianctl
+/guardian-runbook
+/bin/guardian-runbook
 /guardian-pusher-local
 /guardian-pusher-docker
 /guardian-pusher-k8s

@@ -1,0 +1,270 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	runbookpkg "github.com/radryc/guardian/internal/runbook"
+	coreauthz "github.com/radryc/monofs/pkg/authz"
+)
+
+// RunbooksResponse is the library and recent-run view used by the UI panel.
+type RunbooksResponse struct {
+	GeneratedAt time.Time            `json:"generatedAt"`
+	Runbooks    []runbookpkg.Runbook `json:"runbooks"`
+	Runs        []runbookpkg.Run     `json:"runs"`
+	Warnings    []string             `json:"warnings,omitempty"`
+}
+
+type runbookRunRequest struct {
+	Tenant     string            `json:"tenant,omitempty"`
+	Partition  string            `json:"partition,omitempty"`
+	Parameters map[string]string `json:"parameters,omitempty"`
+}
+
+type runbookApproveRequest struct {
+	Approver string `json:"approver,omitempty"`
+}
+
+const maxRunbookRuns = 50
+
+func (s *Server) handleRunbooks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if s.runbooks == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("runbooks are not configured"))
+		return
+	}
+	ctx := r.Context()
+	runbooks, err := s.runbooks.ListRunbooks(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("list runbooks: %w", err))
+		return
+	}
+	runs, err := s.runbooks.ListRuns(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("list runs: %w", err))
+		return
+	}
+	visible, err := s.visiblePartitionSet(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	resp := RunbooksResponse{
+		GeneratedAt: time.Now().UTC(),
+		Runbooks:    make([]runbookpkg.Runbook, 0, len(runbooks)),
+		Runs:        make([]runbookpkg.Run, 0, len(runs)),
+	}
+	for _, rb := range runbooks {
+		if !runbookVisible(rb, visible) {
+			continue
+		}
+		resp.Runbooks = append(resp.Runbooks, rb)
+	}
+	for _, run := range runs {
+		if run.Partition != "" && !visible[run.Partition] {
+			continue
+		}
+		resp.Runs = append(resp.Runs, run)
+		if len(resp.Runs) >= maxRunbookRuns {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleRunbookRoute(w http.ResponseWriter, r *http.Request) {
+	if s.runbooks == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("runbooks are not configured"))
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/runbooks/"), "/")
+	parts := strings.Split(rest, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if parts[0] == "runs" {
+		if len(parts) < 2 || parts[1] == "" {
+			http.NotFound(w, r)
+			return
+		}
+		runID := parts[1]
+		switch {
+		case len(parts) == 2 && r.Method == http.MethodGet:
+			s.handleRunbookRunGet(w, r, runID)
+		case len(parts) == 3 && parts[2] == "approve" && r.Method == http.MethodPost:
+			s.handleRunbookRunApprove(w, r, runID)
+		default:
+			http.NotFound(w, r)
+		}
+		return
+	}
+	runbookID := parts[0]
+	switch {
+	case len(parts) == 1 && r.Method == http.MethodGet:
+		s.handleRunbookGet(w, r, runbookID)
+	case len(parts) == 2 && parts[1] == "run" && r.Method == http.MethodPost:
+		s.handleRunbookRun(w, r, runbookID)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) handleRunbookGet(w http.ResponseWriter, r *http.Request, runbookID string) {
+	rb, err := s.runbooks.LoadRunbook(r.Context(), runbookID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	visible, err := s.visiblePartitionSet(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if !runbookVisible(*rb, visible) {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, rb)
+}
+
+func (s *Server) handleRunbookRun(w http.ResponseWriter, r *http.Request, runbookID string) {
+	rb, err := s.runbooks.LoadRunbook(r.Context(), runbookID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	if !s.canRunRunbook(r.Context(), rb.Partition) {
+		writeError(w, http.StatusForbidden, errors.New("not allowed to run this runbook"))
+		return
+	}
+	var req runbookRunRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			// An empty body is valid: use the runbook defaults.
+			writeError(w, http.StatusBadRequest, fmt.Errorf("decode run request: %w", err))
+			return
+		}
+	}
+	partition := strings.TrimSpace(req.Partition)
+	if partition == "" {
+		partition = rb.Partition
+	}
+	if partition != "" && partition != rb.Partition && !s.canRunRunbook(r.Context(), partition) {
+		writeError(w, http.StatusForbidden, errors.New("not allowed to run this runbook for that partition"))
+		return
+	}
+	request, err := s.runbooks.Submit(r.Context(), runbookpkg.RunRequest{
+		RunbookID:   rb.ID,
+		Tenant:      firstNonEmpty(req.Tenant, rb.Tenant, "default"),
+		Partition:   partition,
+		Parameters:  req.Parameters,
+		RequestedBy: requestPrincipal(r),
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, request)
+}
+
+func (s *Server) handleRunbookRunGet(w http.ResponseWriter, r *http.Request, runID string) {
+	run, err := s.runbooks.LoadRun(r.Context(), runID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	visible, err := s.visiblePartitionSet(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if run.Partition != "" && !visible[run.Partition] {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (s *Server) handleRunbookRunApprove(w http.ResponseWriter, r *http.Request, runID string) {
+	run, err := s.runbooks.LoadRun(r.Context(), runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	if !s.canRunRunbook(r.Context(), run.Partition) {
+		writeError(w, http.StatusForbidden, errors.New("not allowed to approve this run"))
+		return
+	}
+	var req runbookApproveRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("decode approval: %w", err))
+			return
+		}
+	}
+	approver := strings.TrimSpace(req.Approver)
+	if approver == "" {
+		approver = requestPrincipal(r)
+	}
+	if approver == "" {
+		writeError(w, http.StatusBadRequest, errors.New("approver identity is required"))
+		return
+	}
+	request, err := s.runbooks.SubmitApproval(r.Context(), runID, approver)
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, request)
+}
+
+func (s *Server) canRunRunbook(ctx context.Context, partition string) bool {
+	if s.access == nil {
+		return s.allowUnpolicedMutations
+	}
+	if !s.access.Enforcing() {
+		return s.allowUnpolicedMutations
+	}
+	if partition != "" {
+		return s.access.CanModify(ctx, partition)
+	}
+	return s.access.CanModifyAny(ctx)
+}
+
+func runbookVisible(rb runbookpkg.Runbook, visible map[string]bool) bool {
+	if rb.Partition == "" {
+		return true
+	}
+	return visible[rb.Partition]
+}
+
+func requestPrincipal(r *http.Request) string {
+	id, ok := coreauthz.IdentityFromContext(r.Context())
+	if !ok {
+		return ""
+	}
+	if strings.TrimSpace(id.Email) != "" {
+		return strings.TrimSpace(id.Email)
+	}
+	return strings.TrimSpace(id.Subject)
+}

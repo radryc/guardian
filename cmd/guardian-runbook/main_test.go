@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -289,5 +290,114 @@ func TestWorkerOnceIdle(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "idle") {
 		t.Fatalf("out=%s", out.String())
+	}
+}
+
+const approvalRunbook = `
+version: 1
+id: rb-approve
+name: Approval
+steps:
+  - { id: n1, action: notify, with: { message: before } }
+  - { id: gate, action: approval }
+  - { id: n2, action: notify, with: { message: after } }
+`
+
+func setupStore(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".pipelines", "runbooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".pipelines", "runbooks", "rb-approve.yaml"), []byte(approvalRunbook), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestSubmitWorkerApproveFlow(t *testing.T) {
+	dir := setupStore(t)
+	var out, errOut bytes.Buffer
+	if code := realMain([]string{"submit", "--store-dir", dir, "--runbook", "rb-approve", "--format", "json"}, &out, &errOut); code != 0 {
+		t.Fatalf("submit code=%d stderr=%s", code, errOut.String())
+	}
+	var request struct {
+		RunID string `json:"runId"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &request); err != nil {
+		t.Fatalf("decode submit: %v (%s)", err, out.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := realMain([]string{"worker", "--store-dir", dir, "--once"}, &out, &errOut); code != 0 {
+		t.Fatalf("worker code=%d stderr=%s", code, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := realMain([]string{"runs", "--store-dir", dir}, &out, &errOut); code != 0 {
+		t.Fatalf("runs code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "awaiting_approval") {
+		t.Fatalf("runs out=%s", out.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := realMain([]string{"approve", "--store-dir", dir, "--run", request.RunID, "--approver", "alice", "--format", "json"}, &out, &errOut); code != 0 {
+		t.Fatalf("approve code=%d stderr=%s", code, errOut.String())
+	}
+	var run struct {
+		State      string `json:"state"`
+		ApprovedBy string `json:"approvedBy"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &run); err != nil {
+		t.Fatalf("decode approve: %v (%s)", err, out.String())
+	}
+	if run.State != "succeeded" || run.ApprovedBy != "alice" {
+		t.Fatalf("run=%+v", run)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := realMain([]string{"approve", "--store-dir", dir, "--run", request.RunID, "--approver", "bob"}, &out, &errOut); code != 1 {
+		t.Fatalf("second approve code=%d", code)
+	}
+}
+
+func TestRunbooksCommand(t *testing.T) {
+	dir := setupStore(t)
+	var out, errOut bytes.Buffer
+	if code := realMain([]string{"runbooks", "--store-dir", dir}, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "rb-approve") || !strings.Contains(out.String(), "Approval") {
+		t.Fatalf("out=%s", out.String())
+	}
+	out.Reset()
+	if code := realMain([]string{"runbooks", "--store-dir", dir, "--format", "json"}, &out, &errOut); code != 0 {
+		t.Fatalf("json code=%d", code)
+	}
+	if !strings.Contains(out.String(), `"id":"rb-approve"`) {
+		t.Fatalf("json out=%s", out.String())
+	}
+}
+
+func TestRunsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	if code := realMain([]string{"runs", "--store-dir", dir}, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "no runs") {
+		t.Fatalf("out=%s", out.String())
+	}
+}
+
+func TestSubmitParamValidation(t *testing.T) {
+	dir := setupStore(t)
+	var out, errOut bytes.Buffer
+	if code := realMain([]string{"submit", "--store-dir", dir, "--runbook", "rb-approve", "--param", "oops"}, &out, &errOut); code != 2 {
+		t.Fatalf("code=%d", code)
+	}
+	if !strings.Contains(errOut.String(), "invalid --param") {
+		t.Fatalf("stderr=%s", errOut.String())
 	}
 }

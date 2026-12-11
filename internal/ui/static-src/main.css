@@ -2,6 +2,10 @@
 @import "./design/tokens.css";
 @import "./design/ui.css";
 
+/* The served markup lives outside the Vite root. Scan it so utility classes
+   used only by the Go template are generated too. */
+@source "../../templates/index.html";
+
 @font-face {
   font-family: "Manrope";
   src: url("fonts/manrope-latin.woff2") format("woff2");

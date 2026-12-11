@@ -38,6 +38,7 @@ import { initRegistryPanel, renderRegistryPanel } from "./registry";
 import { initUnmanagedPanel, renderUnmanagedPanel } from "./unmanaged";
 import { initTrafficPanel, renderTrafficPanel } from "./traffic";
 import { initBuilderPanel } from "./builder";
+import { initRunbooksPanel, renderRunbooksPanel } from "./runbooks";
 import { initSetsPanel, renderSets, selectedSetName } from "./sets";
 import { initDisplaySwitcher } from "./display";
 
@@ -252,6 +253,7 @@ function buildPaletteCommands(): PaletteCommand[] {
     ["Unmanaged Stacks", "unmanagedPanel"],
     ["Pushers & Repos", "registryPanel"],
     ["Build", "builderPanel"],
+    ["Runbooks", "runbooksPanel"],
   ];
   const commands: PaletteCommand[] = panels.map(([label, panel]) => ({
     group: "Go to",
@@ -643,6 +645,9 @@ function activatePanel(panelId: string, scope?: PanelScope): void {
   if (panelId === "trafficPanel") {
     renderTrafficPanel(true).catch(handleError);
   }
+  if (panelId === "runbooksPanel") {
+    renderRunbooksPanel().catch(handleError);
+  }
   renderPageChrome();
   renderSets();
 
@@ -666,7 +671,7 @@ function hydrateStateFromLocation(): void {
   const set = params.get("set");
   if (set) state.selectedSet = set.trim();
   const panel = params.get("panel");
-  if (["overviewPanel", "trafficPanel", "builderPanel", "topologyPanel", "rolloutsPanel", "historyPanel", "scanPanel", "registryPanel", "unmanagedPanel", "setPanel"].includes(panel ?? "")) {
+  if (["overviewPanel", "trafficPanel", "builderPanel", "runbooksPanel", "topologyPanel", "rolloutsPanel", "historyPanel", "scanPanel", "registryPanel", "unmanagedPanel", "setPanel"].includes(panel ?? "")) {
     state.activePanel = panel!;
   }
   const rawLimit = Number.parseInt(params.get("historyLimit") ?? "", 10);
@@ -2866,6 +2871,7 @@ const PANEL_COPY: Record<string, { eyebrow: string; title: string }> = {
   unmanagedPanel: { eyebrow: "Control center", title: "Adopt" },
   scanPanel: { eyebrow: "Control center", title: "Adopt" },
   builderPanel:  { eyebrow: "Visual editor",  title: "Build" },
+  runbooksPanel: { eyebrow: "Operations",     title: "Runbooks" },
   topologyPanel: { eyebrow: "Deployment graph", title: "Topology" },
   rolloutsPanel: { eyebrow: "Release timeline", title: "Rollouts" },
   historyPanel:  { eyebrow: "Push timeline",    title: "History" },
@@ -2926,6 +2932,9 @@ function renderPageChrome(): void {
   }
   if (activePanel === "trafficPanel") {
     subtitle = "Native cloud, Kubernetes, and lb-edge load balancers.";
+  }
+  if (activePanel === "runbooksPanel") {
+    subtitle = "Run versioned procedures, review history, and approve gated steps.";
   }
   if (activePanel === "setPanel") {
     subtitle = "Named group of partitions; membership is virtual.";
@@ -3544,6 +3553,7 @@ function wireEvents(): void {
   initRegistryPanel(handleError);
   initUnmanagedPanel(handleError);
   initTrafficPanel(handleError);
+  initRunbooksPanel(handleError);
   document.getElementById("adoptScanButton")?.addEventListener("click", () => activatePanel("scanPanel"));
   initSetsPanel({
     getOverview: () => state.overview,

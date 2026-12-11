@@ -649,6 +649,9 @@ func main() {
 	}
 
 	run("reconciler", recon.Run)
+	run("runbook-worker", func(ctx context.Context) error {
+		return newRunbookWorker(store, cfg.Guardian.PrincipalID).Run(ctx, runbookPollInterval)
+	})
 	if cfg.Guardian.RolloutEnabled {
 		run("rollout", func(ctx context.Context) error {
 			return runRolloutWorker(ctx, cfg, store)
