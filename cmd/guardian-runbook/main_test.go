@@ -241,3 +241,53 @@ steps:
 		t.Fatalf("args log = %s", logged)
 	}
 }
+
+func TestWorkerOnce(t *testing.T) {
+	dir := t.TempDir()
+	runbookDir := filepath.Join(dir, ".pipelines", "runbooks")
+	queueDir := filepath.Join(dir, ".queues", "runbook")
+	if err := os.MkdirAll(runbookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(queueDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runbookDir, "rb-worker.yaml"), []byte(`
+version: 1
+id: rb-worker
+name: Worker
+steps:
+  - { id: n, action: notify, with: { message: hi } }
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	request := `{"runId":"run1","runbookId":"rb-worker","tenant":"default"}`
+	if err := os.WriteFile(filepath.Join(queueDir, "run1.json"), []byte(request), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := realMain([]string{"worker", "--store-dir", dir, "--once"}, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, errOut.String())
+	}
+	state, err := os.ReadFile(filepath.Join(dir, ".runs", "runbook", "run1.json"))
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if !strings.Contains(string(state), `"state":"succeeded"`) {
+		t.Fatalf("state=%s", state)
+	}
+	if _, err := os.Stat(filepath.Join(queueDir, "run1.json")); err == nil {
+		t.Fatal("queue request still present")
+	}
+}
+
+func TestWorkerOnceIdle(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	if code := realMain([]string{"worker", "--store-dir", dir, "--once"}, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "idle") {
+		t.Fatalf("out=%s", out.String())
+	}
+}

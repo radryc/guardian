@@ -12,10 +12,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/radryc/guardian/internal/runbook"
@@ -36,6 +39,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return validateCommand(args[1:], stdout, stderr)
 	case "run":
 		return runCommand(args[1:], stdout, stderr)
+	case "worker":
+		return workerCommand(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -51,6 +56,9 @@ func usage(w io.Writer) {
   guardian-runbook validate --file runbook.yaml
   guardian-runbook run --file runbook.yaml [--param key=value]...
       [--dry-run] [--approve NAME] [--doctor-token TOKEN] [--format text|json]
+  guardian-runbook worker --store-dir DIR [--once] [--interval 5s]
+      [--runbook-dir /.pipelines/runbooks] [--queue-dir /.queues/runbook]
+      [--state-dir /.runs/runbook] [--lease 5m] [--allow-writes]
 `)
 }
 
@@ -155,6 +163,66 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	printRun(stdout, run, *format)
 	if run.State == runbook.RunFailed {
+		return 1
+	}
+	return 0
+}
+
+func workerCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("worker", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	storeDir := flags.String("store-dir", "", "filesystem store root (contains .queues/, .runs/, .pipelines/)")
+	runbookDir := flags.String("runbook-dir", "/.pipelines/runbooks", "logical runbook directory")
+	queueDir := flags.String("queue-dir", "/.queues/runbook", "logical queue directory")
+	stateDir := flags.String("state-dir", "/.runs/runbook", "logical run state directory")
+	once := flags.Bool("once", false, "process at most one request and exit")
+	interval := flags.Duration("interval", 5*time.Second, "idle poll interval")
+	lease := flags.Duration("lease", 5*time.Minute, "claim lease")
+	workerID := flags.String("worker-id", "", "worker identity")
+	dryRun := flags.Bool("dry-run", false, "execute steps without side effects")
+	doctorToken := flags.String("doctor-token", os.Getenv("DOCTOR_QUERY_TOKEN"), "bearer token for doctor.query")
+	guardianctlPath := flags.String("guardianctl", "guardianctl", "guardianctl binary for guardian actions")
+	monofsRouter := flags.String("monofs-router", os.Getenv("GUARDIAN_MONOFS_ROUTER"), "MonoFS router for guardianctl")
+	monofsToken := flags.String("monofs-token", os.Getenv("GUARDIAN_MONOFS_TOKEN"), "MonoFS token for guardianctl (passed by env)")
+	allowWrites := flags.Bool("allow-writes", false, "allow guardian.reconcile/rollback actions")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *storeDir == "" {
+		fmt.Fprintln(stderr, "--store-dir is required")
+		return 2
+	}
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	executor := &localExecutor{
+		dryRun: *dryRun, out: stdout, doctorToken: *doctorToken,
+		guardianctl: *guardianctlPath, monofsRouter: *monofsRouter,
+		monofsToken: *monofsToken, allowWrites: *allowWrites,
+	}
+	worker := &runbook.Worker{
+		Store:       &runbook.FSStore{Dir: *storeDir},
+		Engine:      &runbook.Engine{Executor: executor},
+		QueueRoot:   *queueDir,
+		RunbookRoot: *runbookDir,
+		StateRoot:   *stateDir,
+		WorkerID:    *workerID,
+		Lease:       *lease,
+		Logger:      logger,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *once {
+		processed, err := worker.RunOnce(ctx)
+		if err != nil {
+			fmt.Fprintf(stderr, "worker: %v\n", err)
+			return 1
+		}
+		if !processed {
+			fmt.Fprintln(stdout, "idle")
+		}
+		return 0
+	}
+	if err := worker.Run(ctx, *interval); err != nil {
+		fmt.Fprintf(stderr, "worker: %v\n", err)
 		return 1
 	}
 	return 0
