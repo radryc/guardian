@@ -151,7 +151,8 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 			Version: 1, ID: request.RunID, RunbookID: request.RunbookID,
 			Tenant: request.Tenant, Partition: request.Partition,
 			State: RunFailed, Parameters: request.Parameters,
-			CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+			RequestedBy: request.RequestedBy,
+			CreatedAt:   time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 		}
 		rb, err := w.loadRunbook(ctx, request.RunbookID)
 		if err != nil {
@@ -168,9 +169,17 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 			executed, runErr := engine.Start(ctx, *rb, request.Parameters)
 			if executed != nil {
 				run = executed
-				// The queue request owns the run identity; the engine only
-				// mints a local ID for direct CLI use.
+				// The queue request owns the run identity and provenance; the
+				// engine only mints a local ID and copies placeholders from the
+				// runbook for direct CLI use.
 				run.ID = request.RunID
+				run.RequestedBy = request.RequestedBy
+				if request.Tenant != "" {
+					run.Tenant = request.Tenant
+				}
+				if request.Partition != "" {
+					run.Partition = request.Partition
+				}
 			}
 			if runErr != nil && run.State != RunFailed {
 				run.Results = append(run.Results, StepResult{
@@ -426,6 +435,9 @@ func (w *Worker) SubmitApproval(ctx context.Context, runID, approver string) (*R
 	if run.State != RunAwaitingApproval {
 		return nil, fmt.Errorf("runbook: run %s is %s, not awaiting approval", runID, run.State)
 	}
+	if err := w.checkSegregation(ctx, run, approver); err != nil {
+		return nil, err
+	}
 	request := RunRequest{
 		RunID: run.ID, RunbookID: run.RunbookID, Tenant: run.Tenant,
 		Partition: run.Partition, ApprovedBy: approver,
@@ -441,6 +453,22 @@ func (w *Worker) SubmitApproval(ctx context.Context, runID, approver string) (*R
 	return &request, nil
 }
 
+// checkSegregation enforces approver != requester for production runbooks.
+func (w *Worker) checkSegregation(ctx context.Context, run *Run, approver string) error {
+	rb, err := w.loadRunbook(ctx, run.RunbookID)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(rb.Guards.Environment), "production") {
+		return nil
+	}
+	requester := strings.TrimSpace(run.RequestedBy)
+	if requester != "" && strings.EqualFold(requester, strings.TrimSpace(approver)) {
+		return fmt.Errorf("runbook: production runs require an approver other than the requester (%s)", requester)
+	}
+	return nil
+}
+
 // Approve resumes a run waiting at an approval gate and persists the result.
 func (w *Worker) Approve(ctx context.Context, runID, approver string) (*Run, error) {
 	if strings.TrimSpace(approver) == "" {
@@ -452,6 +480,9 @@ func (w *Worker) Approve(ctx context.Context, runID, approver string) (*Run, err
 	}
 	if run.State != RunAwaitingApproval {
 		return run, fmt.Errorf("runbook: run %s is %s, not awaiting approval", runID, run.State)
+	}
+	if err := w.checkSegregation(ctx, run, approver); err != nil {
+		return run, err
 	}
 	rb, err := w.loadRunbook(ctx, run.RunbookID)
 	if err != nil {

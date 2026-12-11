@@ -41,6 +41,7 @@ type Run struct {
 	CurrentStep int               `json:"currentStep"`
 	Parameters  map[string]string `json:"parameters,omitempty"`
 	Results     []StepResult      `json:"results,omitempty"`
+	RequestedBy string            `json:"requestedBy,omitempty"`
 	ApprovedBy  string            `json:"approvedBy,omitempty"`
 	CancelledBy string            `json:"cancelledBy,omitempty"`
 	CreatedAt   time.Time         `json:"createdAt"`

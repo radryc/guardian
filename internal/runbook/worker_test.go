@@ -416,3 +416,79 @@ steps:
 		t.Fatal("approving a finished run should fail")
 	}
 }
+
+func TestWorkerProductionApprovalSegregation(t *testing.T) {
+	store := workerTestStore(t)
+	body := `
+version: 1
+id: rb-prod
+name: Production change
+guards:
+  environment: production
+steps:
+  - { id: gate, action: approval }
+  - { id: n, action: notify }
+`
+	if err := store.WriteFile(context.Background(), "/runbooks/rb-prod.yaml", []byte(body), ""); err != nil {
+		t.Fatal(err)
+	}
+	worker := newWorker(store)
+	request, err := worker.Submit(context.Background(), RunRequest{RunbookID: "rb-prod", RequestedBy: "alice@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := worker.RunOnce(context.Background()); err != nil || !processed {
+		t.Fatalf("processed=%v err=%v", processed, err)
+	}
+	run, err := worker.LoadRun(context.Background(), request.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.RequestedBy != "alice@example.com" {
+		t.Fatalf("requestedBy = %q", run.RequestedBy)
+	}
+	if _, err := worker.SubmitApproval(context.Background(), request.RunID, "alice@example.com"); err == nil {
+		t.Fatal("self-approval of a production run should fail")
+	}
+	if _, err := worker.Approve(context.Background(), request.RunID, "alice@example.com"); err == nil {
+		t.Fatal("direct self-approval should fail")
+	}
+	if _, err := worker.SubmitApproval(context.Background(), request.RunID, "bob@example.com"); err != nil {
+		t.Fatalf("approval by another user: %v", err)
+	}
+	if processed, err := worker.RunOnce(context.Background()); err != nil || !processed {
+		t.Fatalf("approval processed=%v err=%v", processed, err)
+	}
+	run, err = worker.LoadRun(context.Background(), request.RunID)
+	if err != nil || run.State != RunSucceeded || run.ApprovedBy != "bob@example.com" {
+		t.Fatalf("run=%+v err=%v", run, err)
+	}
+}
+
+func TestWorkerStagingAllowsSelfApproval(t *testing.T) {
+	store := workerTestStore(t)
+	body := `
+version: 1
+id: rb-stage
+name: Staging change
+guards:
+  environment: staging
+steps:
+  - { id: gate, action: approval }
+  - { id: n, action: notify }
+`
+	if err := store.WriteFile(context.Background(), "/runbooks/rb-stage.yaml", []byte(body), ""); err != nil {
+		t.Fatal(err)
+	}
+	worker := newWorker(store)
+	request, err := worker.Submit(context.Background(), RunRequest{RunbookID: "rb-stage", RequestedBy: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := worker.RunOnce(context.Background()); err != nil || !processed {
+		t.Fatalf("processed=%v err=%v", processed, err)
+	}
+	if _, err := worker.Approve(context.Background(), request.RunID, "alice"); err != nil {
+		t.Fatalf("staging self-approval should be allowed: %v", err)
+	}
+}

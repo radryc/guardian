@@ -55,6 +55,7 @@ let filter = "";
 let loading = false;
 let errorHandler: (error: any) => void = () => {};
 let timer: number | null = null;
+const expandedRuns = new Set<string>();
 
 export function initRunbooksPanel(onError: (error: any) => void): void {
   errorHandler = onError;
@@ -76,9 +77,17 @@ export function initRunbooksPanel(onError: (error: any) => void): void {
     runSelected().catch(errorHandler);
   });
   document.getElementById("runbookRuns")?.addEventListener("click", (event) => {
-    const button = (event.target as HTMLElement).closest<HTMLElement>("[data-runbook-approve]");
-    if (!button) return;
-    approveRun(button.dataset.runbookApprove ?? "").catch(errorHandler);
+    const approve = (event.target as HTMLElement).closest<HTMLElement>("[data-runbook-approve]");
+    if (approve) {
+      approveRun(approve.dataset.runbookApprove ?? "").catch(errorHandler);
+      return;
+    }
+    const toggle = (event.target as HTMLElement).closest<HTMLElement>("[data-runbook-expand]");
+    if (!toggle) return;
+    const runID = toggle.dataset.runbookExpand ?? "";
+    if (expandedRuns.has(runID)) expandedRuns.delete(runID);
+    else expandedRuns.add(runID);
+    renderRuns();
   });
   if (timer === null) {
     timer = window.setInterval(() => {
@@ -217,33 +226,50 @@ function renderDetail(): void {
 }
 
 function renderRuns(): void {
-  const table = document.getElementById("runbookRuns");
-  if (!table || !library) return;
+  const container = document.getElementById("runbookRuns");
+  if (!container || !library) return;
   const runs = library.runs.filter((run) => !filter || `${run.id} ${run.runbookId} ${run.state}`.toLowerCase().includes(filter));
   if (runs.length === 0) {
-    table.innerHTML = `<p class="muted text-[13px] px-1 py-2">No runs recorded yet.</p>`;
+    container.innerHTML = `<p class="muted text-[13px] px-1 py-2">No runs recorded yet.</p>`;
     return;
   }
-  table.innerHTML = `
-    <table class="w-full text-[12.5px]">
-      <thead><tr class="text-left text-text-muted text-[11px] uppercase tracking-wide">
-        <th class="py-1.5 pr-3">Run</th><th class="py-1.5 pr-3">Runbook</th><th class="py-1.5 pr-3">State</th>
-        <th class="py-1.5 pr-3">Started</th><th class="py-1.5 pr-3">Approved by</th><th class="py-1.5"></th>
-      </tr></thead>
-      <tbody>${runs.map((run) => {
-        const approve = run.state === "awaiting_approval"
-          ? `<button class="btn-ghost" type="button" data-runbook-approve="${escapeAttr(run.id)}">Approve</button>`
-          : "";
-        return `<tr class="border-t border-border align-top">
-          <td class="py-2 pr-3 font-mono text-[11.5px] text-text-secondary">${escapeHtml(run.id)}</td>
-          <td class="py-2 pr-3">${escapeHtml(run.runbookId)}${run.partition ? `<div class="text-[11px] text-text-muted">${escapeHtml(run.partition)}</div>` : ""}</td>
-          <td class="py-2 pr-3">${stateBadge(run.state)}</td>
-          <td class="py-2 pr-3 text-text-secondary">${escapeHtml(formatDateTime(run.createdAt))}</td>
-          <td class="py-2 pr-3 text-text-secondary">${escapeHtml(run.approvedBy || "—")}</td>
-          <td class="py-2 text-right">${approve}</td>
-        </tr>`;
-      }).join("")}</tbody>
-    </table>`;
+  container.innerHTML = `<div class="divide-y divide-border">${runs.map((run) => {
+    const expanded = expandedRuns.has(run.id);
+    const approve = run.state === "awaiting_approval"
+      ? `<button class="btn-ghost" type="button" data-runbook-approve="${escapeAttr(run.id)}">Approve</button>`
+      : "";
+    return `<div class="py-2">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <button type="button" data-runbook-expand="${escapeAttr(run.id)}"
+          class="font-mono text-[11.5px] text-text-secondary hover:text-text-primary" aria-expanded="${expanded}">
+          ${expanded ? "▾" : "▸"} ${escapeHtml(run.id)}
+        </button>
+        <span class="text-text-primary">${escapeHtml(run.runbookId)}</span>
+        ${run.partition ? `<span class="pill">${escapeHtml(run.partition)}</span>` : ""}
+        ${stateBadge(run.state)}
+        <span class="text-[11.5px] text-text-muted">${escapeHtml(formatDateTime(run.createdAt))}</span>
+        ${run.approvedBy ? `<span class="text-[11.5px] text-text-muted">approved by ${escapeHtml(run.approvedBy)}</span>` : ""}
+        <span class="ml-auto">${approve}</span>
+      </div>
+      ${expanded ? renderStepTimeline(run) : ""}
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function renderStepTimeline(run: Run): string {
+  const results = run.results ?? [];
+  if (results.length === 0) {
+    return `<p class="text-[11.5px] text-text-muted mt-2 ml-5">No steps have run yet.</p>`;
+  }
+  return `<ol class="mt-2 ml-5 grid gap-1.5">${results.map((result) => `
+    <li class="flex items-start gap-2 text-[11.5px]">
+      <span class="mt-1 inline-block w-1.5 h-1.5 rounded-full ${result.state === "succeeded" ? "bg-healthy" : result.state === "failed" ? "bg-critical" : "bg-warning"}"></span>
+      <span class="font-mono text-text-secondary min-w-[90px]">${escapeHtml(result.stepId)}</span>
+      <span class="text-text-muted">${escapeHtml(result.state)}${result.attempts && result.attempts > 1 ? ` · ${result.attempts} attempts` : ""}</span>
+      ${result.output ? `<span class="text-text-secondary">${escapeHtml(result.output)}</span>` : ""}
+      ${result.error ? `<span class="text-critical">${escapeHtml(result.error)}</span>` : ""}
+    </li>`).join("")}</ol>
+    ${run.parameters && Object.keys(run.parameters).length ? `<div class="mt-2 ml-5 text-[11px] text-text-muted">parameters: ${Object.entries(run.parameters).map(([key, value]) => `${escapeHtml(key)}=${escapeHtml(value)}`).join(" · ")}</div>` : ""}`;
 }
 
 function stateBadge(state: string): string {
