@@ -1,0 +1,15 @@
+version: 1
+mode: warn
+require:
+  sbom: true
+  signature: true
+vulnerabilities:
+  maxSeverity: high
+  ignoreUnfixed: false
+  allow:
+    - cve: CVE-2026-0001
+      reason: accepted upstream risk; fixed in the next base image
+      expires: 2026-12-31
+      approvedBy: security@example.com
+secrets:
+  blockOnFind: true

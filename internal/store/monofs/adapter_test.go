@@ -48,6 +48,18 @@ func TestPathMappingRoundTrip(t *testing.T) {
 			physical: "guardian-system/.scans/aws-123456789012/requests/scan-1.json",
 		},
 		{
+			logical:  "/.runbooks/demo-smoke.yaml",
+			physical: "guardian-system/.runbooks/demo-smoke.yaml",
+		},
+		{
+			logical:  "/.runs/runbook/run-1.json",
+			physical: "guardian-system/.runs/runbook/run-1.json",
+		},
+		{
+			logical:  "/.supplychain/demo/acme/app/sha256:abc/attestation.json",
+			physical: "guardian-system/.supplychain/demo/acme/app/sha256:abc/attestation.json",
+		},
+		{
 			logical:  "/.registry/repos/strata-aws.json",
 			physical: "guardian-system/.registry/repos/strata-aws.json",
 		},

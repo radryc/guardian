@@ -106,7 +106,7 @@ func (a *Adapter) ReadFile(ctx context.Context, logicalPath string) ([]byte, err
 func isGuardianManagedPath(logicalPath string) bool {
 	for _, prefix := range []string{
 		"/partitions", "/.queues", "/.archive", "/.scans", "/.runs", "/.runbooks",
-		"/.registry", "/.access", "/.templates",
+		"/.supplychain", "/.registry", "/.access", "/.templates",
 	} {
 		if logicalPath == prefix || strings.HasPrefix(logicalPath, prefix+"/") {
 			return true
@@ -336,6 +336,12 @@ func mapLogicalToPhysicalChecked(logicalPath string) (string, error) {
 	if strings.HasPrefix(logicalPath, "/.runs/") {
 		return "guardian-system/.runs/" + strings.TrimPrefix(logicalPath, "/.runs/"), nil
 	}
+	if logicalPath == "/.supplychain" {
+		return "guardian-system/.supplychain", nil
+	}
+	if strings.HasPrefix(logicalPath, "/.supplychain/") {
+		return "guardian-system/.supplychain/" + strings.TrimPrefix(logicalPath, "/.supplychain/"), nil
+	}
 	if logicalPath == "/.registry" {
 		return "guardian-system/.registry", nil
 	}
@@ -402,6 +408,24 @@ func mapPhysicalToLogicalChecked(physicalPath string) (string, error) {
 	}
 	if strings.HasPrefix(physicalPath, "guardian-system/.scans/") {
 		return "/.scans/" + strings.TrimPrefix(physicalPath, "guardian-system/.scans/"), nil
+	}
+	if physicalPath == "guardian-system/.runbooks" {
+		return "/.runbooks", nil
+	}
+	if strings.HasPrefix(physicalPath, "guardian-system/.runbooks/") {
+		return "/.runbooks/" + strings.TrimPrefix(physicalPath, "guardian-system/.runbooks/"), nil
+	}
+	if physicalPath == "guardian-system/.runs" {
+		return "/.runs", nil
+	}
+	if strings.HasPrefix(physicalPath, "guardian-system/.runs/") {
+		return "/.runs/" + strings.TrimPrefix(physicalPath, "guardian-system/.runs/"), nil
+	}
+	if physicalPath == "guardian-system/.supplychain" {
+		return "/.supplychain", nil
+	}
+	if strings.HasPrefix(physicalPath, "guardian-system/.supplychain/") {
+		return "/.supplychain/" + strings.TrimPrefix(physicalPath, "guardian-system/.supplychain/"), nil
 	}
 	if physicalPath == "guardian-system/.registry" {
 		return "/.registry", nil

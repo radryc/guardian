@@ -16,14 +16,17 @@ import (
 	"time"
 
 	"github.com/radryc/guardian/internal/clock"
+	assetdomain "github.com/radryc/guardian/internal/domain/asset"
 	intentdomain "github.com/radryc/guardian/internal/domain/intent"
 	statedomain "github.com/radryc/guardian/internal/domain/state"
 	taskdomain "github.com/radryc/guardian/internal/domain/task"
 	"github.com/radryc/guardian/internal/orchestrator/common"
 	"github.com/radryc/guardian/internal/paths"
 	"github.com/radryc/guardian/internal/pusher/registry"
+	supplychainpkg "github.com/radryc/guardian/internal/supplychain"
 	"github.com/radryc/guardian/internal/telemetry"
 	"github.com/radryc/guardian/pkg/guardianapi"
+	sc "github.com/radryc/monofs/pkg/supplychain"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -69,6 +72,11 @@ type Runtime struct {
 	CanHandle  func(*taskdomain.Task) bool
 	// Clock overrides time.Now for tests; nil uses the system clock.
 	Clock clock.Clock
+	// SupplyChain verifies image attestations during CHECK. When nil the
+	// runtime builds one from the environment on the first image CHECK; an
+	// unconfigured environment leaves CHECK unchanged.
+	SupplyChain *supplychainpkg.Checker
+	supplyOnce  sync.Once
 
 	retryMu          sync.Mutex
 	nextClaimAttempt map[string]time.Time
@@ -83,6 +91,94 @@ type Runtime struct {
 
 func (r *Runtime) now() time.Time {
 	return clock.Or(r.Clock).Now().UTC()
+}
+
+// supplyChainChecker lazily builds the checker from the environment so pusher
+// binaries do not each need wiring code.
+func (r *Runtime) supplyChainChecker() *supplychainpkg.Checker {
+	r.supplyOnce.Do(func() {
+		if r.SupplyChain == nil {
+			r.SupplyChain = supplychainpkg.FromEnv()
+		}
+	})
+	return r.SupplyChain
+}
+
+// checkSupplyChain verifies an ImageBuild asset when supply-chain checking is
+// enabled. It returns checked=false when the asset is not an image or has no
+// reference/output yet.
+func (r *Runtime) checkSupplyChain(ctx context.Context, partition string, asset taskdomain.AbstractAsset, outputs map[string]string) (supplychainpkg.Result, bool, error) {
+	checker := r.supplyChainChecker()
+	if checker == nil {
+		return supplychainpkg.Result{}, false, nil
+	}
+	var imageRef, digest, repo string
+	switch asset.Type {
+	case assetdomain.TypeImageBuild:
+		imageRef = strings.TrimSpace(outputs[asset.Name+".imageRef"])
+		digest = strings.TrimSpace(outputs[asset.Name+".imageDigest"])
+		if value, ok := asset.Properties["repository"].(string); ok {
+			repo = strings.TrimSpace(value)
+		}
+	case assetdomain.TypeCompute:
+		if value, ok := asset.Properties["image"].(string); ok {
+			imageRef = strings.TrimSpace(value)
+		}
+		digest = strings.TrimSpace(outputs[asset.Name+".imageDigest"])
+	default:
+		return supplychainpkg.Result{}, false, nil
+	}
+	if imageRef == "" && digest == "" {
+		return supplychainpkg.Result{}, false, nil
+	}
+	if strings.Contains(imageRef, "${") {
+		// The image reference is still a template; CHECK cannot resolve a
+		// subject. A later reconcile (after application) will.
+		return supplychainpkg.Result{}, false, nil
+	}
+	// A digest embedded in the reference is more precise than the tag. The
+	// repository is derived from the reference so an ImageBuild and the
+	// Compute that deploys it resolve the same attestation.
+	if idx := strings.Index(imageRef, "@sha256:"); idx >= 0 && digest == "" {
+		digest = imageRef[idx+1:]
+	}
+	if repo == "" {
+		repo = imageRepository(imageRef)
+	}
+	if repo == "" {
+		repo = asset.Name
+	}
+	result, err := checker.Check(ctx, r.Store, supplychainpkg.Input{
+		Partition: partition, Repository: repo, ImageRef: imageRef, Digest: digest,
+	})
+	if err != nil {
+		return result, true, err
+	}
+	return result, true, nil
+}
+
+// imageRepository strips a tag or digest from an image reference, keeping the
+// registry and repository path.
+func imageRepository(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if idx := strings.Index(ref, "@"); idx >= 0 {
+		ref = ref[:idx]
+	}
+	slash := strings.LastIndex(ref, "/")
+	if colon := strings.LastIndex(ref, ":"); colon > slash {
+		ref = ref[:colon]
+	}
+	return strings.TrimSpace(ref)
+}
+
+func imageLabel(outputs map[string]string, assetName string) string {
+	if value := strings.TrimSpace(outputs[assetName+".imageDigest"]); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(outputs[assetName+".imageRef"]); value != "" {
+		return value
+	}
+	return assetName
 }
 
 func (r *Runtime) Run(ctx context.Context) error {
@@ -842,6 +938,25 @@ func (r *Runtime) executeTask(ctx context.Context, t *taskdomain.Task) *taskdoma
 		case taskdomain.OpCheck:
 			if err := driver.Check(assetCtx, input); err != nil {
 				assetErr = err
+				break
+			}
+			if scResult, checked, scErr := r.checkSupplyChain(assetCtx, t.Partition, asset, input.Outputs); scErr != nil {
+				assetErr = scErr
+			} else if checked {
+				level := "info"
+				switch scResult.Decision.Result {
+				case sc.ResultBlock:
+					level = "error"
+					assetErr = fmt.Errorf("supply-chain policy blocked image %s: %s", imageLabel(input.Outputs, asset.Name), scResult.Message)
+				case sc.ResultWarn:
+					level = "warn"
+					telemetry.EmitWarn(assetCtx, runtimeScope, fmt.Sprintf("supply-chain warning for asset %s: %s", asset.Name, scResult.Message))
+				default:
+					telemetry.EmitInfo(assetCtx, runtimeScope, fmt.Sprintf("supply-chain verification passed for asset %s", asset.Name))
+				}
+				result.Logs = append(result.Logs, logEntry(level, asset.Name, "supply-chain: "+scResult.Message))
+			}
+			if assetErr != nil {
 				break
 			}
 			result.Logs = append(result.Logs, logEntry("info", asset.Name, "check succeeded"))
