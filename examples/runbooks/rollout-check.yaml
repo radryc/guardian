@@ -1,0 +1,31 @@
+version: 1
+id: rollout-check
+name: Verify a rollout and notify
+description: Read-only runbook used to validate the guardian-runbook executor.
+tenant: default
+partition: doctor
+match:
+  alerts: [DoctorRolloutStuck]
+parameters:
+  - name: environment
+    type: enum
+    values: [staging, production]
+    required: true
+guards:
+  environment: production
+  maxConcurrent: 1
+steps:
+  - id: settle
+    action: wait
+    with:
+      duration: 30s
+  - id: query
+    action: doctor.query
+    with:
+      url: http://doctor-query.doctor.svc.cluster.local:18080/healthz
+  - id: approval
+    action: approval
+  - id: notify
+    action: notify
+    with:
+      message: "rollout check passed for ${environment}"

@@ -1,0 +1,243 @@
+// Command guardian-runbook validates and executes Guardian runbooks.
+//
+// Phase 0 is read-only: wait, notify (log-only), doctor.query, and approval
+// gates. Use --dry-run to inspect the plan without executing side effects.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/radryc/guardian/internal/runbook"
+	"gopkg.in/yaml.v3"
+)
+
+func main() {
+	os.Exit(realMain(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func realMain(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		usage(stderr)
+		return 2
+	}
+	switch args[0] {
+	case "validate":
+		return validateCommand(args[1:], stdout, stderr)
+	case "run":
+		return runCommand(args[1:], stdout, stderr)
+	case "help", "-h", "--help":
+		usage(stdout)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "unknown command %q\n", args[0])
+		usage(stderr)
+		return 2
+	}
+}
+
+func usage(w io.Writer) {
+	fmt.Fprint(w, `usage:
+  guardian-runbook validate --file runbook.yaml
+  guardian-runbook run --file runbook.yaml [--param key=value]...
+      [--dry-run] [--approve NAME] [--doctor-token TOKEN] [--format text|json]
+`)
+}
+
+func loadRunbook(path string) (*runbook.Runbook, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var rb runbook.Runbook
+	if err := yaml.Unmarshal(data, &rb); err != nil {
+		return nil, fmt.Errorf("parse runbook: %w", err)
+	}
+	if err := rb.Validate(); err != nil {
+		return nil, err
+	}
+	return &rb, nil
+}
+
+func validateCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("validate", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	file := flags.String("file", "", "runbook YAML file")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *file == "" {
+		fmt.Fprintln(stderr, "--file is required")
+		return 2
+	}
+	rb, err := loadRunbook(*file)
+	if err != nil {
+		fmt.Fprintf(stderr, "invalid: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "valid runbook %s (%d steps)\n", rb.ID, len(rb.Steps))
+	return 0
+}
+
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+func (s *stringList) Set(value string) error {
+	*s = append(*s, value)
+	return nil
+}
+
+func runCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("run", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	file := flags.String("file", "", "runbook YAML file")
+	dryRun := flags.Bool("dry-run", false, "print the plan and skip side effects")
+	approve := flags.String("approve", "", "approver name; releases an approval gate")
+	doctorToken := flags.String("doctor-token", os.Getenv("DOCTOR_QUERY_TOKEN"), "bearer token for doctor.query")
+	format := flags.String("format", "text", "text|json")
+	var params stringList
+	flags.Var(&params, "param", "parameter key=value (repeatable)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *file == "" {
+		fmt.Fprintln(stderr, "--file is required")
+		return 2
+	}
+	rb, err := loadRunbook(*file)
+	if err != nil {
+		fmt.Fprintf(stderr, "invalid: %v\n", err)
+		return 1
+	}
+	values := make(map[string]string, len(params))
+	for _, pair := range params {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok || strings.TrimSpace(key) == "" {
+			fmt.Fprintf(stderr, "invalid --param %q (want key=value)\n", pair)
+			return 2
+		}
+		values[strings.TrimSpace(key)] = value
+	}
+
+	engine := &runbook.Engine{Executor: &localExecutor{dryRun: *dryRun, out: stdout, doctorToken: *doctorToken}}
+	run, err := engine.Start(context.Background(), *rb, values)
+	if err != nil {
+		fmt.Fprintf(stderr, "run failed: %v\n", err)
+		return 1
+	}
+	if run.State == runbook.RunAwaitingApproval && *approve != "" {
+		if err := engine.Approve(context.Background(), *rb, run, *approve); err != nil {
+			fmt.Fprintf(stderr, "approve failed: %v\n", err)
+			return 1
+		}
+	}
+	printRun(stdout, run, *format)
+	if run.State == runbook.RunFailed {
+		return 1
+	}
+	return 0
+}
+
+func printRun(w io.Writer, run *runbook.Run, format string) {
+	if strings.EqualFold(strings.TrimSpace(format), "json") {
+		_ = json.NewEncoder(w).Encode(run)
+		return
+	}
+	fmt.Fprintf(w, "run %s runbook=%s state=%s\n", run.ID, run.RunbookID, run.State)
+	for _, result := range run.Results {
+		fmt.Fprintf(w, "  %-20s %-9s %s\n", result.StepID, result.State, strings.TrimSpace(result.Output))
+		if result.Error != "" {
+			fmt.Fprintf(w, "  %-20s error: %s\n", result.StepID, result.Error)
+		}
+	}
+	if run.State == runbook.RunAwaitingApproval {
+		fmt.Fprintln(w, "approval required: re-run with --approve NAME")
+	}
+}
+
+// localExecutor implements the phase-0 read-only actions.
+type localExecutor struct {
+	dryRun      bool
+	out         io.Writer
+	doctorToken string
+	client      *http.Client
+}
+
+func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step runbook.Step) (string, error) {
+	with := func(key string) string {
+		value := step.With[key]
+		if run != nil {
+			for name, replacement := range run.Parameters {
+				value = strings.ReplaceAll(value, "${"+name+"}", replacement)
+			}
+		}
+		return value
+	}
+	switch strings.TrimSpace(step.Action) {
+	case "approval":
+		return "approval", nil
+	case "wait":
+		duration := time.Second
+		if raw := strings.TrimSpace(with("duration")); raw != "" {
+			parsed, err := time.ParseDuration(raw)
+			if err != nil {
+				return "", fmt.Errorf("wait duration: %w", err)
+			}
+			duration = parsed
+		}
+		if e.dryRun {
+			return "dry-run wait " + duration.String(), nil
+		}
+		select {
+		case <-time.After(duration):
+			return "waited " + duration.String(), nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	case "notify":
+		message := strings.TrimSpace(with("message"))
+		if message == "" {
+			message = "(empty notification)"
+		}
+		fmt.Fprintf(e.out, "notify: %s\n", message)
+		return "notified", nil
+	case "doctor.query":
+		url := strings.TrimSpace(with("url"))
+		if url == "" {
+			return "", errors.New("doctor.query requires with.url")
+		}
+		if e.dryRun {
+			return "dry-run doctor.query " + url, nil
+		}
+		client := e.client
+		if client == nil {
+			client = &http.Client{Timeout: 15 * time.Second}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return "", err
+		}
+		if e.doctorToken != "" {
+			req.Header.Set("Authorization", "Bearer "+e.doctorToken)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("doctor.query: status %d", resp.StatusCode)
+		}
+		return fmt.Sprintf("doctor.query status=%d", resp.StatusCode), nil
+	default:
+		return "", fmt.Errorf("unsupported action %q (phase 0: wait, notify, doctor.query, approval)", step.Action)
+	}
+}
