@@ -134,6 +134,12 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	monofsRouter := flags.String("monofs-router", os.Getenv("GUARDIAN_MONOFS_ROUTER"), "MonoFS router for guardianctl")
 	monofsToken := flags.String("monofs-token", os.Getenv("GUARDIAN_MONOFS_TOKEN"), "MonoFS token for guardianctl (passed by env)")
 	allowWrites := flags.Bool("allow-writes", false, "allow guardian.reconcile/rollback actions")
+	allowScript := flags.Bool("allow-script", false, "allow the Kubernetes Job script sandbox")
+	scriptNS := flags.String("script-namespace", "default", "namespace for script jobs")
+	scriptTimeout := flags.Duration("script-timeout", 5*time.Minute, "script job timeout")
+	kubectlPath := flags.String("kubectl", "kubectl", "kubectl binary for the script sandbox")
+	var scriptImages stringList
+	flags.Var(&scriptImages, "script-image", "allowlisted script image (repeatable)")
 	format := flags.String("format", "text", "text|json")
 	var params stringList
 	flags.Var(&params, "param", "parameter key=value (repeatable)")
@@ -160,13 +166,18 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	}
 
 	engine := &runbook.Engine{Executor: &localExecutor{
-		dryRun:       *dryRun,
-		out:          stdout,
-		doctorToken:  *doctorToken,
-		guardianctl:  *guardianctlPath,
-		monofsRouter: *monofsRouter,
-		monofsToken:  *monofsToken,
-		allowWrites:  *allowWrites,
+		dryRun:        *dryRun,
+		out:           stdout,
+		doctorToken:   *doctorToken,
+		guardianctl:   *guardianctlPath,
+		monofsRouter:  *monofsRouter,
+		monofsToken:   *monofsToken,
+		allowWrites:   *allowWrites,
+		allowScript:   *allowScript,
+		scriptImages:  scriptImages,
+		scriptNS:      *scriptNS,
+		scriptTimeout: *scriptTimeout,
+		kubectl:       *kubectlPath,
 	}}
 	run, err := engine.Start(context.Background(), *rb, values)
 	if err != nil {
@@ -187,20 +198,25 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 }
 
 type cliWorkerConfig struct {
-	storeDir     string
-	runbookDir   string
-	queueDir     string
-	stateDir     string
-	workerID     string
-	lease        time.Duration
-	dryRun       bool
-	doctorToken  string
-	guardianctl  string
-	monofsRouter string
-	monofsToken  string
-	allowWrites  bool
-	executorOut  io.Writer
-	autoApprove  bool
+	storeDir      string
+	runbookDir    string
+	queueDir      string
+	stateDir      string
+	workerID      string
+	lease         time.Duration
+	dryRun        bool
+	doctorToken   string
+	guardianctl   string
+	monofsRouter  string
+	monofsToken   string
+	allowWrites   bool
+	executorOut   io.Writer
+	autoApprove   bool
+	allowScript   bool
+	scriptImages  stringList
+	scriptNS      string
+	scriptTimeout time.Duration
+	kubectl       string
 }
 
 func newCLIWorker(cfg cliWorkerConfig, stdout, stderr io.Writer) *runbook.Worker {
@@ -213,6 +229,8 @@ func newCLIWorker(cfg cliWorkerConfig, stdout, stderr io.Writer) *runbook.Worker
 		dryRun: cfg.dryRun, out: executorOut, doctorToken: cfg.doctorToken,
 		guardianctl: cfg.guardianctl, monofsRouter: cfg.monofsRouter,
 		monofsToken: cfg.monofsToken, allowWrites: cfg.allowWrites,
+		allowScript: cfg.allowScript, scriptImages: cfg.scriptImages,
+		scriptNS: cfg.scriptNS, scriptTimeout: cfg.scriptTimeout, kubectl: cfg.kubectl,
 	}
 	return &runbook.Worker{
 		Store:              &runbook.FSStore{Dir: cfg.storeDir},
@@ -244,6 +262,12 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 	monofsRouter := flags.String("monofs-router", os.Getenv("GUARDIAN_MONOFS_ROUTER"), "MonoFS router for guardianctl")
 	monofsToken := flags.String("monofs-token", os.Getenv("GUARDIAN_MONOFS_TOKEN"), "MonoFS token for guardianctl (passed by env)")
 	allowWrites := flags.Bool("allow-writes", false, "allow guardian.reconcile/rollback actions")
+	allowScript := flags.Bool("allow-script", false, "allow the Kubernetes Job script sandbox")
+	scriptNS := flags.String("script-namespace", "default", "namespace for script jobs")
+	scriptTimeout := flags.Duration("script-timeout", 5*time.Minute, "script job timeout")
+	kubectlPath := flags.String("kubectl", "kubectl", "kubectl binary for the script sandbox")
+	var scriptImages stringList
+	flags.Var(&scriptImages, "script-image", "allowlisted script image (repeatable)")
 	autoApprove := flags.Bool("auto-approve-non-prod", false, "release approval gates for non-production runbooks")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -257,7 +281,8 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 		stateDir: *stateDir, workerID: *workerID, lease: *lease,
 		dryRun: *dryRun, doctorToken: *doctorToken, guardianctl: *guardianctlPath,
 		monofsRouter: *monofsRouter, monofsToken: *monofsToken, allowWrites: *allowWrites,
-		autoApprove: *autoApprove,
+		autoApprove: *autoApprove, allowScript: *allowScript, scriptImages: scriptImages,
+		scriptNS: *scriptNS, scriptTimeout: *scriptTimeout, kubectl: *kubectlPath,
 	}, stdout, stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -494,14 +519,19 @@ func printRun(w io.Writer, run *runbook.Run, format string) {
 
 // localExecutor implements the phase-0 read-only actions.
 type localExecutor struct {
-	dryRun       bool
-	out          io.Writer
-	doctorToken  string
-	guardianctl  string
-	monofsRouter string
-	monofsToken  string
-	allowWrites  bool
-	client       *http.Client
+	dryRun        bool
+	out           io.Writer
+	doctorToken   string
+	guardianctl   string
+	monofsRouter  string
+	monofsToken   string
+	allowWrites   bool
+	allowScript   bool
+	scriptImages  []string
+	scriptNS      string
+	scriptTimeout time.Duration
+	kubectl       string
+	client        *http.Client
 }
 
 func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step runbook.Step) (string, error) {
@@ -582,6 +612,27 @@ func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step 
 			return "dry-run probe.run " + strings.TrimSpace(with("url")), nil
 		}
 		return runbook.ProbeRun(ctx, e.client, values)
+	case "script":
+		if !e.allowScript {
+			return "", errors.New("script action requires --allow-script")
+		}
+		timeout, _ := time.ParseDuration(strings.TrimSpace(with("timeout")))
+		if timeout <= 0 {
+			timeout = e.scriptTimeout
+		}
+		opts := runbook.ScriptOptions{
+			Image: strings.TrimSpace(with("image")), Script: with("script"),
+			Namespace: firstNonEmptyString(with("namespace"), e.scriptNS),
+			Timeout:   timeout, AllowNetwork: splitCSV(with("allowNetwork")),
+		}
+		if e.dryRun {
+			return "dry-run script image=" + opts.Image, nil
+		}
+		sandbox := &runbook.ScriptSandbox{
+			Kubectl: firstNonEmptyString(e.kubectl, "kubectl"), Namespace: e.scriptNS,
+			ImageAllowlist: e.scriptImages, Timeout: e.scriptTimeout,
+		}
+		return sandbox.Run(ctx, opts)
 	case "kestrel.issue":
 		if run != nil {
 			values["runId"] = run.ID
@@ -646,4 +697,23 @@ func (e *localExecutor) runGuardianctl(ctx context.Context, args ...string) (str
 		return strings.TrimSpace(output.String()), fmt.Errorf("guardianctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(output.String()))
 	}
 	return strings.TrimSpace(output.String()), nil
+}
+
+func splitCSV(raw string) []string {
+	var out []string
+	for _, value := range strings.Split(raw, ",") {
+		if value = strings.TrimSpace(value); value != "" {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }

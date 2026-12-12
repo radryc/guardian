@@ -442,3 +442,31 @@ func TestDenyAndCancelCommands(t *testing.T) {
 		t.Fatalf("second cancel code=%d", code)
 	}
 }
+
+func TestRunScriptSandboxGating(t *testing.T) {
+	body := `
+version: 1
+id: rb-script
+name: Script
+steps:
+  - id: s
+    action: script
+    with: { image: "busybox:1.36", script: "echo hi" }
+`
+	path := writeRunbook(t, body)
+	var out, errOut bytes.Buffer
+	if code := realMain([]string{"run", "--file", path, "--dry-run"}, &out, &errOut); code != 1 {
+		t.Fatalf("code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String()+errOut.String(), "requires --allow-script") {
+		t.Fatalf("stdout=%s stderr=%s", out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := realMain([]string{"run", "--file", path, "--dry-run", "--allow-script", "--script-image", "busybox:1.36"}, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "dry-run script image=busybox:1.36") {
+		t.Fatalf("out=%s", out.String())
+	}
+}
