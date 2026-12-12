@@ -138,6 +138,8 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	kubectl := flags.String("kubectl", "kubectl", "kubectl binary")
 	dryRun := flags.Bool("dry-run", false, "print the manifest and do not apply it")
 	reportPath := flags.String("report", "", "write the run report to this path")
+	approvalPath := flags.String("approval", "", "signed approval JSON for production/approval-required experiments")
+	approvalSecret := flags.String("approval-secret", "", "HMAC approval secret (or GUARDIAN_CHAOS_APPROVAL_SECRET)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -154,6 +156,25 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if *dryRun {
 		_, _ = stdout.Write(manifest)
 		return 0
+	}
+	secret := *approvalSecret
+	if secret == "" {
+		secret = os.Getenv("GUARDIAN_CHAOS_APPROVAL_SECRET")
+	}
+	if chaos.RequiresApproval(*exp) {
+		if *approvalPath == "" {
+			fmt.Fprintln(stderr, "approval: --approval is required for this experiment")
+			return 1
+		}
+		loaded, err := loadApproval(*approvalPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "approval: %v\n", err)
+			return 1
+		}
+		if err := chaos.VerifyApproval(secret, *exp, loaded, time.Now().UTC()); err != nil {
+			fmt.Fprintf(stderr, "approval: %v\n", err)
+			return 1
+		}
 	}
 	report := runReport{Version: 1, Experiment: *exp, StartedAt: time.Now().UTC(), Status: "running"}
 	apply := func() error {
@@ -266,6 +287,8 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 	poll := flags.Duration("poll", 10*time.Second, "steady-state poll interval")
 	once := flags.Bool("once", false, "run each experiment once and exit")
 	allowProduction := flags.Bool("allow-production", false, "allow production experiments")
+	approvalPath := flags.String("approval", "", "signed approval JSON for approval-required experiments")
+	approvalSecret := flags.String("approval-secret", "", "HMAC approval secret (or GUARDIAN_CHAOS_APPROVAL_SECRET)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -315,6 +338,21 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 		ReportDir:    *reportDir,
 		PollInterval: *poll,
 	}
+	secret := *approvalSecret
+	if secret == "" {
+		secret = os.Getenv("GUARDIAN_CHAOS_APPROVAL_SECRET")
+	}
+	var approval *chaos.Approval
+	if *approvalPath != "" {
+		loaded, err := loadApproval(*approvalPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "approval: %v\n", err)
+			return 1
+		}
+		approval = loaded
+	}
+	runner.Approval = approval
+	runner.ApprovalSecret = secret
 	runAll := func() int {
 		files, err := filepath.Glob(filepath.Join(*dir, "*.yaml"))
 		if err != nil {
@@ -352,6 +390,18 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		time.Sleep(*interval)
 	}
+}
+
+func loadApproval(path string) (*chaos.Approval, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var approval chaos.Approval
+	if err := json.Unmarshal(data, &approval); err != nil {
+		return nil, err
+	}
+	return &approval, nil
 }
 
 func writeReport(path string, report runReport, stderr io.Writer) {

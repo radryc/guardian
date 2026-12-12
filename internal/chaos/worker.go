@@ -63,6 +63,9 @@ type Runner struct {
 	Now func() time.Time
 	// Abort receives external cancellations (for example an operator abort).
 	Abort func() bool
+	// Approval and ApprovalSecret authorize experiments that require it.
+	Approval       *Approval
+	ApprovalSecret string
 }
 
 func (r *Runner) now() time.Time {
@@ -104,6 +107,11 @@ func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
 func (r *Runner) Run(ctx context.Context, exp Experiment) (RunRecord, error) {
 	if err := exp.Validate(); err != nil {
 		return RunRecord{}, err
+	}
+	if RequiresApproval(exp) {
+		if err := VerifyApproval(r.ApprovalSecret, exp, r.Approval, r.now()); err != nil {
+			return RunRecord{}, err
+		}
 	}
 	if r.Apply == nil || r.Remove == nil {
 		return RunRecord{}, errors.New("chaos: runner requires apply and remove")
