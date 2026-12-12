@@ -990,6 +990,28 @@ func (r *Runtime) executeTask(ctx context.Context, t *taskdomain.Task) *taskdoma
 				telemetry.EmitInfo(assetCtx, runtimeScope, fmt.Sprintf("no drift detected for asset %s", asset.Name))
 			}
 		case taskdomain.OpApply:
+			// Verify the image again immediately before mutation. A healthy
+			// reconcile can skip CHECK, so APPLY must not rely on an earlier
+			// check having run.
+			if scResult, checked, scErr := r.checkSupplyChain(assetCtx, t.Partition, asset, input.Outputs); scErr != nil {
+				assetErr = scErr
+			} else if checked {
+				level := "info"
+				switch scResult.Decision.Result {
+				case sc.ResultBlock:
+					level = "error"
+					assetErr = fmt.Errorf("supply-chain policy blocked image %s: %s", imageLabel(input.Outputs, asset.Name), scResult.Message)
+				case sc.ResultWarn:
+					level = "warn"
+					telemetry.EmitWarn(assetCtx, runtimeScope, fmt.Sprintf("supply-chain warning for asset %s: %s", asset.Name, scResult.Message))
+				default:
+					telemetry.EmitInfo(assetCtx, runtimeScope, fmt.Sprintf("supply-chain verification passed for asset %s", asset.Name))
+				}
+				result.Logs = append(result.Logs, logEntry(level, asset.Name, "supply-chain: "+scResult.Message))
+			}
+			if assetErr != nil {
+				break
+			}
 			applied, err := driver.Apply(assetCtx, input)
 			if err != nil {
 				assetErr = err
