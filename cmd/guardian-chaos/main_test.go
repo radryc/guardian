@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,5 +94,37 @@ func TestReport(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "status=succeeded") {
 		t.Fatalf("out=%s", out.String())
+	}
+}
+
+func TestWorkerOnce(t *testing.T) {
+	dir := t.TempDir()
+	reports := filepath.Join(dir, "runs")
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer probe.Close()
+	experiment := strings.Replace(experimentYAML, "duration: 1ms", "duration: 1ms", 1) +
+		"\nsteadyState:\n  - kind: probe\n    probe: " + probe.URL + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "exp.yaml"), []byte(experiment), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeKubectl := filepath.Join(dir, "kubectl")
+	if err := os.WriteFile(fakeKubectl, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := realMain([]string{
+		"worker", "--dir", dir, "--report-dir", reports, "--kubectl", fakeKubectl, "--once",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "status=succeeded") {
+		t.Fatalf("out=%s", out.String())
+	}
+	entries, err := os.ReadDir(reports)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("reports=%v err=%v", entries, err)
 	}
 }

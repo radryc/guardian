@@ -9,9 +9,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -21,13 +23,13 @@ import (
 )
 
 type runReport struct {
-	Version    int             `json:"version"`
+	Version    int              `json:"version"`
 	Experiment chaos.Experiment `json:"experiment"`
-	StartedAt  time.Time       `json:"startedAt"`
-	EndedAt    time.Time       `json:"endedAt,omitempty"`
-	Status     string          `json:"status"`
-	AbortedBy  string          `json:"abortedBy,omitempty"`
-	Error      string          `json:"error,omitempty"`
+	StartedAt  time.Time        `json:"startedAt"`
+	EndedAt    time.Time        `json:"endedAt,omitempty"`
+	Status     string           `json:"status"`
+	AbortedBy  string           `json:"abortedBy,omitempty"`
+	Error      string           `json:"error,omitempty"`
 }
 
 func main() {
@@ -50,6 +52,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return abortCommand(args[1:], stdout, stderr)
 	case "report":
 		return reportCommand(args[1:], stdout, stderr)
+	case "worker":
+		return workerCommand(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -67,6 +71,8 @@ func usage(w io.Writer) {
   guardian-chaos run --file experiment.yaml [--kubectl kubectl] [--dry-run] [--report run.json]
   guardian-chaos abort --id NAME --namespace NS [--kubectl kubectl]
   guardian-chaos report --file run.json
+  guardian-chaos worker --dir experiments/ --report-dir runs/ [--kubectl kubectl]
+      [--interval 5m] [--once] [--allow-production]
 `)
 }
 
@@ -248,6 +254,104 @@ func reportCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "error: %s\n", report.Error)
 	}
 	return 0
+}
+
+func workerCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("worker", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	dir := flags.String("dir", "", "directory of experiment YAML files (required)")
+	reportDir := flags.String("report-dir", "", "directory for run records")
+	kubectl := flags.String("kubectl", "kubectl", "kubectl binary")
+	interval := flags.Duration("interval", 5*time.Minute, "scan interval")
+	poll := flags.Duration("poll", 10*time.Second, "steady-state poll interval")
+	once := flags.Bool("once", false, "run each experiment once and exit")
+	allowProduction := flags.Bool("allow-production", false, "allow production experiments")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *dir == "" {
+		fmt.Fprintln(stderr, "--dir is required")
+		return 2
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	runner := &chaos.Runner{
+		Apply: func(ctx context.Context, manifest []byte) error {
+			cmd := exec.CommandContext(ctx, *kubectl, "apply", "-f", "-")
+			cmd.Stdin = strings.NewReader(string(manifest))
+			cmd.Stdout = stdout
+			cmd.Stderr = stderr
+			return cmd.Run()
+		},
+		Remove: func(ctx context.Context, manifest []byte) error {
+			cmd := exec.CommandContext(ctx, *kubectl, "delete", "-f", "-", "--ignore-not-found")
+			cmd.Stdin = strings.NewReader(string(manifest))
+			cmd.Stdout = stdout
+			cmd.Stderr = stderr
+			return cmd.Run()
+		},
+		Probe: func(ctx context.Context, check chaos.SteadyState) chaos.CheckResult {
+			result := chaos.CheckResult{Kind: check.Kind, Target: check.Probe}
+			if check.Kind != "probe" {
+				// SLO/query checks need the Doctor API; skip rather than
+				// silently pass a guard.
+				result.Detail = "unsupported steady-state kind in the standalone worker"
+				return result
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, check.Probe, nil)
+			if err != nil {
+				result.Detail = err.Error()
+				return result
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				result.Detail = err.Error()
+				return result
+			}
+			resp.Body.Close()
+			result.OK = resp.StatusCode >= 200 && resp.StatusCode < 300
+			result.Detail = fmt.Sprintf("status %d", resp.StatusCode)
+			return result
+		},
+		ReportDir:    *reportDir,
+		PollInterval: *poll,
+	}
+	runAll := func() int {
+		files, err := filepath.Glob(filepath.Join(*dir, "*.yaml"))
+		if err != nil {
+			fmt.Fprintf(stderr, "scan: %v\n", err)
+			return 1
+		}
+		code := 0
+		for _, file := range files {
+			exp, err := loadExperiment(file)
+			if err != nil {
+				fmt.Fprintf(stderr, "%s: %v\n", file, err)
+				code = 1
+				continue
+			}
+			if exp.Guards.Environment == "production" && !*allowProduction {
+				fmt.Fprintf(stdout, "skip %s (production requires --allow-production)\n", exp.ID)
+				continue
+			}
+			record, err := runner.Run(context.Background(), *exp)
+			fmt.Fprintf(stdout, "%s status=%s abortedBy=%s\n", record.ExperimentID, record.Status, record.AbortedBy)
+			if err != nil {
+				fmt.Fprintf(stderr, "%s: %v\n", exp.ID, err)
+				code = 1
+			}
+		}
+		return code
+	}
+	if *once {
+		return runAll()
+	}
+	for {
+		code := runAll()
+		if code != 0 {
+			fmt.Fprintf(stderr, "chaos scan finished with errors\n")
+		}
+		time.Sleep(*interval)
+	}
 }
 
 func writeReport(path string, report runReport, stderr io.Writer) {
