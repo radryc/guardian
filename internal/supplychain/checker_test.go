@@ -273,3 +273,45 @@ func BenchmarkCheckFound(b *testing.B) {
 		}
 	}
 }
+
+func TestCheckPerPartitionPolicy(t *testing.T) {
+	att := goodAttestation()
+	att.Scan.Vulnerabilities = []sc.Vulnerability{{ID: "CVE-2026-P", Severity: sc.SeverityCritical, Package: "openssl"}}
+	store := seededStore(t, "version: 1\nmode: report\nvulnerabilities:\n  maxSeverity: high\n", att)
+	if _, err := store.UpsertFiles(context.Background(), guardianapi.MutationBatch{
+		Writes: []guardianapi.PathWrite{{
+			LogicalPath: "/.supplychain/platform/policy.yaml",
+			Content:     []byte("version: 1\nmode: enforce\nvulnerabilities:\n  maxSeverity: high\n"),
+		}},
+		Context: guardianapi.MutationContext{PrincipalID: "test"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checker := &Checker{Root: "/.supplychain", Tenant: "demo"}
+	blocked, err := checker.Check(context.Background(), store, Input{Partition: "platform", Repository: "acme/app", Digest: testDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.Decision.Result != sc.ResultBlock {
+		t.Fatalf("platform result = %+v", blocked.Decision)
+	}
+	reported, err := checker.Check(context.Background(), store, Input{Partition: "other", Repository: "acme/app", Digest: testDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reported.Decision.Result != sc.ResultPass {
+		t.Fatalf("other result = %+v", reported.Decision)
+	}
+}
+
+func TestFromEnvPolicyMode(t *testing.T) {
+	t.Setenv("GUARDIAN_SUPPLYCHAIN_MODE", "policy")
+	t.Setenv("GUARDIAN_SUPPLYCHAIN_REQUIRE_SBOM_DIGEST", "true")
+	checker := FromEnv()
+	if checker == nil {
+		t.Fatal("checker should be enabled")
+	}
+	if checker.Mode != "" {
+		t.Fatalf("mode = %q, want document mode", checker.Mode)
+	}
+}

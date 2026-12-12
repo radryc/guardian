@@ -62,11 +62,14 @@ type Checker struct {
 	// defaultPolicyTTL.
 	PolicyTTL time.Duration
 
-	mu         sync.Mutex
-	cached     sc.Policy
-	loadedAt   time.Time
-	loadErr    error
-	policyRead bool
+	mu     sync.Mutex
+	cached map[string]policyCacheEntry
+}
+
+type policyCacheEntry struct {
+	policy   sc.Policy
+	loadedAt time.Time
+	err      error
 }
 
 func (c *Checker) now() time.Time {
@@ -94,46 +97,87 @@ func (c *Checker) ttl() time.Duration {
 	return defaultPolicyTTL
 }
 
-// Policy returns the current policy document. It reads <root>/policy.yaml and
-// falls back to a default report policy when the document is absent.
+// Policy returns the root policy document. It is a convenience wrapper around
+// PolicyForPartition with an empty partition.
 func (c *Checker) Policy(ctx context.Context, store guardianapi.ReadStore) (sc.Policy, error) {
-	mode := c.Mode
-	if !mode.Valid() {
-		mode = sc.ModeReport
-	}
+	return c.PolicyForPartition(ctx, store, "")
+}
+
+// PolicyForPartition loads <root>/<partition>/policy.yaml when present, then
+// falls back to <root>/policy.yaml. A per-partition document can therefore set
+// mode=warn|enforce and its own waivers while the root document carries the
+// default.
+func (c *Checker) PolicyForPartition(ctx context.Context, store guardianapi.ReadStore, partition string) (sc.Policy, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.policyRead && time.Since(c.loadedAt) < c.ttl() {
-		return c.cached, c.loadErr
+	if c.cached == nil {
+		c.cached = map[string]policyCacheEntry{}
 	}
-	c.policyRead = true
-	c.loadedAt = time.Now()
-	c.cached = sc.DefaultPolicy()
-	c.cached.Mode = mode
-	c.loadErr = nil
+	c.mu.Unlock()
+
+	paths := make([]string, 0, 2)
+	if strings.TrimSpace(partition) != "" {
+		paths = append(paths, c.root()+"/"+safeSegment(partition, "default")+"/policy.yaml")
+	}
+	paths = append(paths, c.root()+"/policy.yaml")
+
+	var lastErr error
+	for _, path := range paths {
+		c.mu.Lock()
+		entry, ok := c.cached[path]
+		c.mu.Unlock()
+		if ok && time.Since(entry.loadedAt) < c.ttl() {
+			if entry.err == nil {
+				return c.applyMode(entry.policy), nil
+			}
+			if !errors.Is(entry.err, os.ErrNotExist) {
+				lastErr = entry.err
+			}
+			continue
+		}
+		policy, err := c.readPolicy(ctx, store, path)
+		c.mu.Lock()
+		c.cached[path] = policyCacheEntry{policy: policy, loadedAt: time.Now(), err: err}
+		c.mu.Unlock()
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				lastErr = err
+			}
+			continue
+		}
+		return c.applyMode(policy), nil
+	}
+	if lastErr != nil {
+		defaultPolicy := sc.DefaultPolicy()
+		return c.applyMode(defaultPolicy), lastErr
+	}
+	return c.applyMode(sc.DefaultPolicy()), nil
+}
+
+func (c *Checker) applyMode(policy sc.Policy) sc.Policy {
+	if c.Mode.Valid() {
+		policy.Mode = c.Mode
+	}
+	if !policy.Mode.Valid() {
+		policy.Mode = sc.ModeReport
+	}
+	return policy
+}
+
+func (c *Checker) readPolicy(ctx context.Context, store guardianapi.ReadStore, path string) (sc.Policy, error) {
 	if store == nil {
-		return c.cached, nil
+		return sc.DefaultPolicy(), nil
 	}
-	data, err := store.ReadFile(ctx, c.root()+"/policy.yaml")
+	data, err := store.ReadFile(ctx, path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return c.cached, nil
+			return sc.Policy{}, os.ErrNotExist
 		}
-		c.loadErr = fmt.Errorf("supplychain: read policy: %w", err)
-		return c.cached, c.loadErr
+		return sc.Policy{}, fmt.Errorf("supplychain: read policy: %w", err)
 	}
 	if len(data) > maxAttestation {
-		c.loadErr = fmt.Errorf("supplychain: policy document is too large")
-		return c.cached, c.loadErr
+		return sc.Policy{}, fmt.Errorf("supplychain: policy document is too large")
 	}
-	policy, err := sc.ParsePolicy(data)
-	if err != nil {
-		c.loadErr = err
-		return c.cached, err
-	}
-	policy.Mode = mode
-	c.cached = policy
-	return c.cached, nil
+	return sc.ParsePolicy(data)
 }
 
 // Check loads the attestation for the image and verifies it. A missing
@@ -142,7 +186,7 @@ func (c *Checker) Check(ctx context.Context, store guardianapi.ReadStore, in Inp
 	if c == nil {
 		return Result{}, nil
 	}
-	policy, policyErr := c.Policy(ctx, store)
+	policy, policyErr := c.PolicyForPartition(ctx, store, in.Partition)
 	if policyErr != nil {
 		// A broken policy fails closed in enforce mode and is reported
 		// otherwise. Do not silently treat a typo as a pass.

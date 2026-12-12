@@ -19,7 +19,10 @@ func FromEnv() *Checker {
 		return nil
 	}
 	mode := sc.Mode(strings.ToLower(strings.TrimSpace(firstEnv("GUARDIAN_SUPPLYCHAIN_MODE", "MONOFS_SUPPLYCHAIN_MODE"))))
-	if !mode.Valid() {
+	if mode == "policy" || mode == "document" {
+		// Use the mode declared by the applicable policy document.
+		mode = ""
+	} else if !mode.Valid() {
 		mode = sc.ModeReport
 	}
 	root := strings.TrimSpace(firstEnv("GUARDIAN_SUPPLYCHAIN_ROOT", "MONOFS_SUPPLYCHAIN_ROOT"))
