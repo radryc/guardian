@@ -194,8 +194,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 			if runErr != nil {
 				w.Logger.Warn("runbook execution failed", "run", request.RunID, "error", runErr)
 			}
-			if run.State == RunAwaitingApproval && w.AutoApproveNonProd &&
-				!strings.EqualFold(strings.TrimSpace(rb.Guards.Environment), "production") {
+			if run.State == RunAwaitingApproval && w.autoApprove(ctx, rb, run) {
 				if approveErr := engine.Approve(ctx, *rb, run, "auto"); approveErr != nil {
 					w.Logger.Warn("runbook auto-approval failed", "run", request.RunID, "error", approveErr)
 				} else {
@@ -215,6 +214,29 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	return false, nil
+}
+
+// autoApprove applies the policy document when present, otherwise the worker
+// flag. Production runs are always gated.
+func (w *Worker) autoApprove(ctx context.Context, rb *Runbook, run *Run) bool {
+	if strings.EqualFold(strings.TrimSpace(rb.Guards.Environment), "production") {
+		return false
+	}
+	data, err := w.Store.ReadFile(ctx, w.RunbookRoot+"/policy.yaml")
+	if err != nil || len(data) == 0 {
+		return w.AutoApproveNonProd
+	}
+	policy, err := ParseAutoApprovePolicy(data)
+	if err != nil {
+		// A malformed policy must fail closed.
+		w.Logger.Warn("runbook auto-approval policy is invalid", "error", err)
+		return false
+	}
+	partition := run.Partition
+	if strings.TrimSpace(partition) == "" {
+		partition = rb.Partition
+	}
+	return policy.Allows(partition, run.RunbookID)
 }
 
 // Run polls the queue until the context is cancelled.
