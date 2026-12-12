@@ -22,7 +22,7 @@ const runbookPollInterval = 15 * time.Second
 // daemon so the UI can enqueue work without shelling out to guardianctl.
 func newRunbookWorker(store guardianapi.Store, principal string) *runbookpkg.Worker {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	return &runbookpkg.Worker{
+	worker := &runbookpkg.Worker{
 		Store:              runbookpkg.NewManagedStore(store, store, principal, "guardian runbook worker"),
 		Engine:             &runbookpkg.Engine{Executor: &inProcessRunbookExecutor{out: os.Stderr}},
 		RunbookRoot:        "/.runbooks",
@@ -31,7 +31,9 @@ func newRunbookWorker(store guardianapi.Store, principal string) *runbookpkg.Wor
 		WorkerID:           "guardiand",
 		Logger:             logger,
 		AutoApproveNonProd: strings.EqualFold(strings.TrimSpace(os.Getenv("GUARDIAN_RUNBOOK_AUTO_APPROVE_NONPROD")), "true"),
+		IncidentHook:       runbookpkg.NewIncidentNoteHook(os.Getenv("GUARDIAN_INCIDENT_URL"), os.Getenv("GUARDIAN_INCIDENT_TOKEN"), nil),
 	}
+	return worker
 }
 
 // inProcessRunbookExecutor implements the read-only action set available inside

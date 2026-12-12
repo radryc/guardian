@@ -35,6 +35,7 @@ var ErrConflict = errors.New("runbook: version conflict")
 type RunRequest struct {
 	RunID       string            `json:"runId"`
 	RunbookID   string            `json:"runbookId"`
+	IncidentID  string            `json:"incidentId,omitempty"`
 	Tenant      string            `json:"tenant,omitempty"`
 	Partition   string            `json:"partition,omitempty"`
 	Parameters  map[string]string `json:"parameters,omitempty"`
@@ -71,7 +72,12 @@ type Worker struct {
 	// AutoApproveNonProd releases approval gates for runbooks whose guards do
 	// not declare environment=production.
 	AutoApproveNonProd bool
+	// IncidentHook mirrors run start/finish onto an incident timeline.
+	IncidentHook IncidentHook
 }
+
+// IncidentHook is called for a run tied to an incident.
+type IncidentHook func(ctx context.Context, run *Run, event string) error
 
 func (w *Worker) defaults() {
 	if strings.TrimSpace(w.QueueRoot) == "" {
@@ -176,6 +182,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 				// engine only mints a local ID and copies placeholders from the
 				// runbook for direct CLI use.
 				run.ID = request.RunID
+				run.IncidentID = request.IncidentID
 				run.RequestedBy = request.RequestedBy
 				if request.Tenant != "" {
 					run.Tenant = request.Tenant
@@ -194,6 +201,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 			if runErr != nil {
 				w.Logger.Warn("runbook execution failed", "run", request.RunID, "error", runErr)
 			}
+			w.notifyIncident(ctx, run, "started")
 			if run.State == RunAwaitingApproval && w.autoApprove(ctx, rb, run) {
 				if approveErr := engine.Approve(ctx, *rb, run, "auto"); approveErr != nil {
 					w.Logger.Warn("runbook auto-approval failed", "run", request.RunID, "error", approveErr)
@@ -202,6 +210,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 				}
 			}
 		}
+		w.notifyIncident(ctx, run, string(run.State))
 		run.UpdatedAt = time.Now().UTC()
 		if err := w.writeRun(ctx, run); err != nil {
 			return false, err
@@ -214,6 +223,15 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	return false, nil
+}
+
+func (w *Worker) notifyIncident(ctx context.Context, run *Run, event string) {
+	if w.IncidentHook == nil || run == nil || strings.TrimSpace(run.IncidentID) == "" {
+		return
+	}
+	if err := w.IncidentHook(ctx, run, event); err != nil {
+		w.Logger.Warn("runbook incident hook failed", "run", run.ID, "incident", run.IncidentID, "error", err)
+	}
 }
 
 // autoApprove applies the policy document when present, otherwise the worker

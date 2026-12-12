@@ -40,6 +40,7 @@ type Run struct {
 	Version     int               `json:"version"`
 	ID          string            `json:"id"`
 	RunbookID   string            `json:"runbookId"`
+	IncidentID  string            `json:"incidentId,omitempty"`
 	Tenant      string            `json:"tenant,omitempty"`
 	Partition   string            `json:"partition,omitempty"`
 	State       RunState          `json:"state"`

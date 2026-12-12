@@ -217,6 +217,8 @@ type cliWorkerConfig struct {
 	scriptNS      string
 	scriptTimeout time.Duration
 	kubectl       string
+	incidentURL   string
+	incidentToken string
 }
 
 func newCLIWorker(cfg cliWorkerConfig, stdout, stderr io.Writer) *runbook.Worker {
@@ -242,6 +244,7 @@ func newCLIWorker(cfg cliWorkerConfig, stdout, stderr io.Writer) *runbook.Worker
 		Lease:              cfg.lease,
 		Logger:             logger,
 		AutoApproveNonProd: cfg.autoApprove,
+		IncidentHook:       runbook.NewIncidentNoteHook(firstNonEmptyString(cfg.incidentURL, os.Getenv("GUARDIAN_INCIDENT_URL")), firstNonEmptyString(cfg.incidentToken, os.Getenv("GUARDIAN_INCIDENT_TOKEN")), nil),
 	}
 }
 

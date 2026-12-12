@@ -113,6 +113,10 @@ func (s *Server) handleRunbookRoute(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if parts[0] == "match" {
+		s.handleRunbookMatch(w, r)
+		return
+	}
 	if parts[0] == "runs" {
 		if len(parts) < 2 || parts[1] == "" {
 			http.NotFound(w, r)
@@ -142,6 +146,37 @@ func (s *Server) handleRunbookRoute(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) handleRunbookMatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	runbooks, err := s.runbooks.ListRunbooks(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("list runbooks: %w", err))
+		return
+	}
+	visible, err := s.visiblePartitionSet(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	partition := strings.TrimSpace(r.URL.Query().Get("partition"))
+	var alerts []string
+	for _, alert := range r.URL.Query()["alert"] {
+		if alert = strings.TrimSpace(alert); alert != "" {
+			alerts = append(alerts, alert)
+		}
+	}
+	matched := make([]runbookpkg.Runbook, 0)
+	for _, rb := range runbookpkg.MatchRunbooks(runbooks, partition, alerts) {
+		if runbookVisible(rb, visible) {
+			matched = append(matched, rb)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runbooks": matched})
 }
 
 func (s *Server) handleRunbookGet(w http.ResponseWriter, r *http.Request, runbookID string) {
