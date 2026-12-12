@@ -59,10 +59,13 @@ func (s *Server) requestHasInternalToken(r *http.Request) bool {
 }
 
 // CanDispatchRunbook reports whether a request is a trusted machine runbook
-// mutation carrying the internal token. Guardiand uses it to bypass the browser
-// login wall for doctor-oncall dispatch.
+// or supply-chain mutation carrying the internal token. Guardiand uses it to
+// bypass the browser login wall for internal automation.
 func (s *Server) CanDispatchRunbook(r *http.Request) bool {
-	if s == nil || r == nil || !strings.HasPrefix(r.URL.Path, "/api/runbooks/") {
+	if s == nil || r == nil {
+		return false
+	}
+	if !strings.HasPrefix(r.URL.Path, "/api/runbooks/") && !strings.HasPrefix(r.URL.Path, "/api/supplychain/") {
 		return false
 	}
 	switch r.Method {

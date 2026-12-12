@@ -563,8 +563,8 @@ func (s *Server) authorizeMutation(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/runbooks") && s.requestHasInternalToken(r) {
-		// Trusted internal automation (doctor-oncall) may submit/approve runs.
+	if (strings.HasPrefix(r.URL.Path, "/api/runbooks") || strings.HasPrefix(r.URL.Path, "/api/supplychain")) && s.requestHasInternalToken(r) {
+		// Trusted internal automation (doctor-oncall, pipeline workers).
 		return true
 	}
 	if s.access == nil {
@@ -725,6 +725,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/sets/", s.handleSetRoute)
 	mux.HandleFunc("/api/runbooks", s.handleRunbooks)
 	mux.HandleFunc("/api/runbooks/", s.handleRunbookRoute)
+	mux.HandleFunc("/api/supplychain/attestations", s.handleSupplyChainAttestation)
+	mux.HandleFunc("/api/supplychain/policy", s.handleSupplyChainPolicy)
+	mux.HandleFunc("/api/supplychain/waivers", s.handleSupplyChainWaivers)
 	mux.HandleFunc("/api/display-profiles", s.handleDisplayProfiles)
 	mux.HandleFunc("/api/display-profiles/", s.handleDisplayProfileRoute)
 	return mux
