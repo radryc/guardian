@@ -1,4 +1,5 @@
 FROM golang:1.26.11 AS build
+ARG TARGETARCH=amd64
 
 WORKDIR /src/guardian
 
@@ -25,7 +26,7 @@ COPY --from=kvs . /src/kvs
 # Keep -trimpath in GOFLAGS so otelc's nested instrumented builds use the
 # same flag set as the top-level build; passing -trimpath only on the command
 # line triggers a linker "fingerprint mismatch" for otelc/pkg/runtime.
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-trimpath otelc go build -o /out/guardian-pusher-docker ./cmd/guardian-pusher-docker
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath otelc go build -o /out/guardian-pusher-docker ./cmd/guardian-pusher-docker
 
 FROM alpine:3.21
 
