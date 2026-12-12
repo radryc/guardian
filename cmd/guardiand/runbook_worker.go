@@ -44,15 +44,16 @@ type inProcessRunbookExecutor struct {
 }
 
 func (e *inProcessRunbookExecutor) ExecuteStep(ctx context.Context, run *runbookpkg.Run, step runbookpkg.Step) (string, error) {
-	with := func(key string) string {
-		value := step.With[key]
+	values := make(map[string]string, len(step.With))
+	for key, value := range step.With {
 		if run != nil {
 			for name, replacement := range run.Parameters {
 				value = strings.ReplaceAll(value, "${"+name+"}", replacement)
 			}
 		}
-		return value
+		values[key] = value
 	}
+	with := func(key string) string { return values[key] }
 	switch strings.TrimSpace(step.Action) {
 	case "wait":
 		duration := time.Second
@@ -78,6 +79,13 @@ func (e *inProcessRunbookExecutor) ExecuteStep(ctx context.Context, run *runbook
 			fmt.Fprintf(e.out, "runbook notify: %s\n", message)
 		}
 		return "notified", nil
+	case "probe.run":
+		return runbookpkg.ProbeRun(ctx, e.client, values)
+	case "kestrel.issue":
+		if run != nil {
+			values["runId"] = run.ID
+		}
+		return runbookpkg.KestrelIssue(ctx, e.client, values, os.Getenv("GUARDIAN_KESTREL_TOKEN"))
 	case "doctor.query":
 		url := strings.TrimSpace(with("url"))
 		if url == "" {

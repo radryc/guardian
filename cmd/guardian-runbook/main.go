@@ -505,15 +505,16 @@ type localExecutor struct {
 }
 
 func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step runbook.Step) (string, error) {
-	with := func(key string) string {
-		value := step.With[key]
+	values := make(map[string]string, len(step.With))
+	for key, value := range step.With {
 		if run != nil {
 			for name, replacement := range run.Parameters {
 				value = strings.ReplaceAll(value, "${"+name+"}", replacement)
 			}
 		}
-		return value
+		values[key] = value
 	}
+	with := func(key string) string { return values[key] }
 	switch strings.TrimSpace(step.Action) {
 	case "approval":
 		return "approval", nil
@@ -576,6 +577,19 @@ func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step 
 			args = append(args, "--previous")
 		}
 		return e.runGuardianctl(ctx, args...)
+	case "probe.run":
+		if e.dryRun {
+			return "dry-run probe.run " + strings.TrimSpace(with("url")), nil
+		}
+		return runbook.ProbeRun(ctx, e.client, values)
+	case "kestrel.issue":
+		if run != nil {
+			values["runId"] = run.ID
+		}
+		if e.dryRun {
+			return "dry-run kestrel.issue " + strings.TrimSpace(with("title")), nil
+		}
+		return runbook.KestrelIssue(ctx, e.client, values, os.Getenv("GUARDIAN_KESTREL_TOKEN"))
 	case "doctor.query":
 		url := strings.TrimSpace(with("url"))
 		if url == "" {
@@ -605,7 +619,7 @@ func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step 
 		}
 		return fmt.Sprintf("doctor.query status=%d", resp.StatusCode), nil
 	default:
-		return "", fmt.Errorf("unsupported action %q (supported: wait, notify, doctor.query, guardian.reconcile, guardian.rollback, approval)", step.Action)
+		return "", fmt.Errorf("unsupported action %q (supported: wait, notify, probe.run, kestrel.issue, doctor.query, guardian.reconcile, guardian.rollback, approval)", step.Action)
 	}
 }
 
