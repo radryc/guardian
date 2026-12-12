@@ -2,7 +2,11 @@ package runbook
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -44,10 +48,15 @@ type Run struct {
 	Results     []StepResult      `json:"results,omitempty"`
 	RequestedBy string            `json:"requestedBy,omitempty"`
 	ApprovedBy  string            `json:"approvedBy,omitempty"`
-	DeniedBy    string            `json:"deniedBy,omitempty"`
-	CancelledBy string            `json:"cancelledBy,omitempty"`
-	CreatedAt   time.Time         `json:"createdAt"`
-	UpdatedAt   time.Time         `json:"updatedAt"`
+	// ApprovalHash pins the parameter set that was shown to the approver and
+	// ApprovalStep pins the approval step index. A run whose parameters or
+	// cursor changed after the request must be re-approved.
+	ApprovalHash string    `json:"approvalHash,omitempty"`
+	ApprovalStep int       `json:"approvalStep,omitempty"`
+	DeniedBy     string    `json:"deniedBy,omitempty"`
+	CancelledBy  string    `json:"cancelledBy,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
 // Executor performs one typed action.
@@ -102,10 +111,35 @@ func (e *Engine) Start(ctx context.Context, rb Runbook, params map[string]string
 	return run, nil
 }
 
-// Approve releases a run waiting at an approval step.
+// ParametersHash returns a stable SHA-256 digest of the resolved parameter set.
+func ParametersHash(params map[string]string) string {
+	keys := make([]string, 0, len(params))
+	for key := range params {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, key := range keys {
+		h.Write([]byte(key))
+		h.Write([]byte{0})
+		h.Write([]byte(strings.TrimSpace(params[key])))
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Approve releases a run waiting at an approval step. Approval is bound to the
+// step index and parameter hash captured when the gate opened, so editing the
+// parameters after approval is requested requires a new approval.
 func (e *Engine) Approve(ctx context.Context, rb Runbook, run *Run, approver string) error {
 	if run.State != RunAwaitingApproval {
 		return fmt.Errorf("runbook: run is not awaiting approval")
+	}
+	if run.ApprovalStep != 0 && run.CurrentStep != run.ApprovalStep-1 {
+		return fmt.Errorf("runbook: approval is bound to step %d, run is at step %d", run.ApprovalStep-1, run.CurrentStep)
+	}
+	if run.ApprovalHash != "" && ParametersHash(run.Parameters) != run.ApprovalHash {
+		return fmt.Errorf("runbook: parameters changed since approval was requested; re-request approval")
 	}
 	run.ApprovedBy = approver
 	run.CurrentStep++ // skip the approval step
@@ -137,6 +171,8 @@ func (e *Engine) advance(ctx context.Context, rb *Runbook, run *Run) error {
 		step := rb.Steps[run.CurrentStep]
 		if step.Action == "approval" {
 			run.State = RunAwaitingApproval
+			run.ApprovalHash = ParametersHash(run.Parameters)
+			run.ApprovalStep = run.CurrentStep + 1 // 1-based; 0 means unset
 			run.UpdatedAt = e.now()
 			return nil
 		}

@@ -206,3 +206,47 @@ func TestEngineEdges(t *testing.T) {
 		t.Fatal("expected a timeout error")
 	}
 }
+
+func TestApprovalBindsParametersAndStep(t *testing.T) {
+	ctx := context.Background()
+	rb := testRunbook()
+	rb.Steps = append([]Step{{ID: "approve", Action: "approval"}}, rb.Steps...)
+	e := &Engine{Executor: ExecutorFunc(func(context.Context, *Run, Step) (string, error) { return "ok", nil })}
+	run, err := e.Start(ctx, rb, map[string]string{"reason": "original"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if run.State != RunAwaitingApproval || run.ApprovalHash == "" || run.ApprovalStep != 1 {
+		t.Fatalf("run = %+v", run)
+	}
+
+	tampered := *run
+	tampered.Parameters = map[string]string{"reason": "changed"}
+	if err := e.Approve(ctx, rb, &tampered, "alice"); err == nil {
+		t.Fatal("approval should reject changed parameters")
+	}
+
+	wrongStep := *run
+	wrongStep.CurrentStep = 2
+	if err := e.Approve(ctx, rb, &wrongStep, "alice"); err == nil {
+		t.Fatal("approval should reject a moved cursor")
+	}
+
+	if err := e.Approve(ctx, rb, run, "alice"); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if run.State != RunSucceeded {
+		t.Fatalf("run = %+v", run)
+	}
+}
+
+func TestParametersHashStable(t *testing.T) {
+	first := ParametersHash(map[string]string{"a": "1", "b": "2"})
+	second := ParametersHash(map[string]string{"b": "2", "a": "1"})
+	if first != second {
+		t.Fatalf("hash depends on map order: %s vs %s", first, second)
+	}
+	if first == ParametersHash(map[string]string{"a": "1", "b": "3"}) {
+		t.Fatal("hash should change with values")
+	}
+}
