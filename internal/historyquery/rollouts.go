@@ -1,9 +1,12 @@
 package historyquery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path"
 	"reflect"
 	"sort"
@@ -191,9 +194,24 @@ func hasChangedAssets(record historydomain.DeploymentRecord) bool {
 func loadArchivedIntentManifest(ctx context.Context, store guardianapi.ReadStore, record historydomain.DeploymentRecord) (*intentdomain.Intent, error) {
 	content, err := store.ReadFile(ctx, paths.ArchiveManifest(record.Partition, record.Intent, record.DeploymentRevision))
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// Older/pruned archives may not carry a manifest. The deployment
+			// record still has the versions and changed assets needed to
+			// render the rollout.
+			return nil, nil
+		}
 		return nil, err
 	}
-	return manifestpkg.ParseIntent(content)
+	if len(bytes.TrimSpace(content)) == 0 {
+		return nil, nil
+	}
+	parsed, err := manifestpkg.ParseIntent(content)
+	if err != nil {
+		// A malformed archived manifest must not take down the whole rollout
+		// timeline; fall back to the deployment record's version metadata.
+		return nil, nil
+	}
+	return parsed, nil
 }
 
 func rolloutStateEqual(current, previous archivedRollout) bool {

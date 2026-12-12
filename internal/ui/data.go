@@ -1099,12 +1099,28 @@ func (s *Server) intentTaskRuntimes(ctx context.Context, states map[string]*stat
 }
 
 func (s *Server) intentTaskRuntime(ctx context.Context, state *statedomain.IntentState, now time.Time) (intentTaskRuntime, error) {
-	active, err := common.HasActiveTask(ctx, s.store, state)
-	if err != nil {
-		return intentTaskRuntime{}, err
+	if state == nil {
+		return intentTaskRuntime{}, nil
+	}
+	// The UI only needs a cheap approximation. HasActiveTask performs up to
+	// three queue Stat calls per intent; on a busy queue that makes the
+	// overview page take tens of seconds. Derive activity from the intent
+	// status and its queue/progress timestamps instead: the reconciler stamps
+	// LastQueuedAt and the matching LastCheck/Diff/ApplyAt with the task's
+	// CreatedAt when it queues work, and the results processor moves the
+	// Last*At timestamp to FinishedAt once the task completes.
+	active := common.IsInFlight(state.Status)
+	if !active && state.LastTaskID != "" && !state.Timestamps.LastQueuedAt.IsZero() {
+		lastProgress := latestProgress(state.Timestamps)
+		// Queued work has LastQueuedAt >= the last completed timestamp; a
+		// completed task has moved the matching Last*At past LastQueuedAt.
+		active = !lastProgress.After(state.Timestamps.LastQueuedAt)
+	}
+	if !active && state.LastTaskID == "" {
+		return intentTaskRuntime{}, nil
 	}
 	runtime := intentTaskRuntime{Active: active}
-	if state != nil && active && !state.Timestamps.LastQueuedAt.IsZero() {
+	if active && !state.Timestamps.LastQueuedAt.IsZero() {
 		timeQueueElapsed := now.Sub(state.Timestamps.LastQueuedAt)
 		if timeQueueElapsed > s.staleTaskAfter {
 			runtime.TimedOut = true
@@ -1116,6 +1132,22 @@ func (s *Server) intentTaskRuntime(ctx context.Context, state *statedomain.Inten
 		}
 	}
 	return runtime, nil
+}
+
+// latestProgress returns the most recent completion timestamp recorded on the
+// intent state.
+func latestProgress(ts statedomain.StateTimestamps) time.Time {
+	latest := ts.LastCheckAt
+	if ts.LastDiffAt.After(latest) {
+		latest = ts.LastDiffAt
+	}
+	if ts.LastApplyAt.After(latest) {
+		latest = ts.LastApplyAt
+	}
+	if ts.LastObservedAt.After(latest) {
+		latest = ts.LastObservedAt
+	}
+	return latest
 }
 
 func blockedSummary(state *statedomain.IntentState, deps map[string]*statedomain.IntentState) string {

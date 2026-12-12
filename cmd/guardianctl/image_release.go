@@ -80,7 +80,8 @@ func imageReleaseAll(ctx context.Context, registry string, dryRun bool) error {
 	partitions := []string{
 		"_bootstrap",
 		"agent", "doctor", "guardian-configs", "k8s-top",
-		"monitoring", "dev-workspace", "opentelemetry", "lb-agent", "lolipop",
+		"monitoring", "dev-workspace", "opentelemetry", "lb-agent", "lollipop",
+		"pipeline-workers",
 	}
 
 	for _, name := range partitions {

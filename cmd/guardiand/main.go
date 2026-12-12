@@ -533,6 +533,10 @@ func main() {
 				uiServer.ServeHTTP(w, r)
 				return
 			}
+			if uiServer.CanDispatchRunbook(r) {
+				uiServer.ServeHTTP(w, r)
+				return
+			}
 			authenticatedUI.ServeHTTP(w, r)
 		})
 
@@ -559,7 +563,7 @@ func main() {
 				// Machine pollers (MonoFS router, Doctor) authenticate with the
 				// internal token, not an OIDC session. Let the access-policy
 				// handler enforce that instead of the browser login wall.
-				ExemptPaths: []string{"/api/m2m", "/api/access/policy", "/api/display-profiles/bundle", "/health"},
+				ExemptPaths: []string{"/api/m2m", "/api/access/policy", "/api/display-profiles/bundle", "/api/runbooks", "/api/supplychain", "/health"},
 			}
 			if publicAuthURL != "" {
 				waCfg.Endpoints.AuthURL = publicAuthURL
@@ -649,6 +653,9 @@ func main() {
 	}
 
 	run("reconciler", recon.Run)
+	run("runbook-worker", func(ctx context.Context) error {
+		return newRunbookWorker(store, cfg.Guardian.PrincipalID).Run(ctx, runbookPollInterval)
+	})
 	if cfg.Guardian.RolloutEnabled {
 		run("rollout", func(ctx context.Context) error {
 			return runRolloutWorker(ctx, cfg, store)

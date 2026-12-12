@@ -406,3 +406,46 @@ func archivedIntent(name string, assets ...assetdomain.Spec) intentdomain.Intent
 		},
 	}
 }
+
+func TestLoadPartitionRolloutsToleratesEmptyOrMissingArchiveManifest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := memory.New()
+	empty := historydomain.DeploymentRecord{
+		APIVersion: "guardian/v1alpha1", Kind: "DeploymentRecord",
+		DeploymentRevision: "dep_empty", Partition: "demo", Intent: "api",
+		AssetVersionIDs: map[string]string{"config": "asset-config-v1"},
+		AssetVersions:   map[string]string{"config": "config-v1"},
+		CreatedAt:       time.Date(2026, 4, 28, 12, 0, 0, 0, time.UTC),
+	}
+	missing := historydomain.DeploymentRecord{
+		APIVersion: "guardian/v1alpha1", Kind: "DeploymentRecord",
+		DeploymentRevision: "dep_missing", Partition: "demo", Intent: "api",
+		AssetVersionIDs: map[string]string{"config": "asset-config-v2"},
+		AssetVersions:   map[string]string{"config": "config-v2"},
+		CreatedAt:       time.Date(2026, 4, 29, 12, 0, 0, 0, time.UTC),
+	}
+	seedJSON(t, ctx, store, paths.ArchiveState(empty.Partition, empty.Intent, empty.DeploymentRevision), empty)
+	seedJSON(t, ctx, store, paths.ArchiveState(missing.Partition, missing.Intent, missing.DeploymentRevision), missing)
+	// Empty manifest for the first record; no manifest at all for the second.
+	if _, err := store.UpsertFiles(ctx, guardianapi.MutationBatch{
+		Writes: []guardianapi.PathWrite{{
+			LogicalPath: paths.ArchiveManifest(empty.Partition, empty.Intent, empty.DeploymentRevision),
+			Content:     []byte("  \n"),
+		}},
+		Context: guardianapi.MutationContext{PrincipalID: "test"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rollouts, err := LoadPartitionRollouts(ctx, store, "demo", DeploymentFilter{})
+	if err != nil {
+		t.Fatalf("LoadPartitionRollouts() error = %v", err)
+	}
+	if len(rollouts) != 2 {
+		t.Fatalf("rollout count = %d, want 2", len(rollouts))
+	}
+	if rollouts[0].DeploymentRevision != "dep_missing" {
+		t.Fatalf("latest = %q", rollouts[0].DeploymentRevision)
+	}
+}

@@ -46,6 +46,11 @@ func (s *Server) checkUIAuth(w http.ResponseWriter, r *http.Request) bool {
 		// Machine-to-machine endpoints perform their own token checks.
 		return true
 	}
+	if (strings.HasPrefix(r.URL.Path, "/api/runbooks/") || strings.HasPrefix(r.URL.Path, "/api/supplychain/")) && s.requestHasInternalToken(r) {
+		// Doctor-oncall dispatches runbooks and pipeline workers post
+		// attestations as trusted machine callers.
+		return true
+	}
 	identity, _ := coreauthz.IdentityFromContext(r.Context())
 	if !identity.IsAnonymous() {
 		return true

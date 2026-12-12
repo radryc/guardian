@@ -1,4 +1,5 @@
-FROM golang:1.26.11 AS build
+FROM golang:1.26.12 AS build
+ARG TARGETARCH=amd64
 
 ARG BUILD_VERSION=dev
 ARG BUILD_COMMIT=unknown
@@ -29,11 +30,11 @@ COPY --from=kvs . /src/kvs
 # Keep -trimpath in GOFLAGS so otelc's nested instrumented builds use the
 # same flag set as the top-level build; passing -trimpath only on the command
 # line triggers a linker "fingerprint mismatch" for otelc/pkg/runtime.
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-trimpath otelc go build \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath otelc go build \
 	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
 	-o /out/guardiand ./cmd/guardiand
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-trimpath go build \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
 	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
 	-o /out/audit-anchor ./cmd/audit-anchor
 

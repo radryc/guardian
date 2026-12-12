@@ -16,7 +16,9 @@ import (
 	"github.com/radryc/guardian/internal/pusher/drivers"
 	"github.com/radryc/guardian/internal/pusher/registry"
 	"github.com/radryc/guardian/internal/store/memory"
+	supplychainpkg "github.com/radryc/guardian/internal/supplychain"
 	"github.com/radryc/guardian/pkg/guardianapi"
+	sc "github.com/radryc/monofs/pkg/supplychain"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -1097,4 +1099,95 @@ func TestRuntimeTaskTimeoutOverridesIgnoredContext(t *testing.T) {
 	if result.Status != taskdomain.ResultFailed {
 		t.Fatalf("result status = %q, want timeout failure even when the driver ignored cancellation", result.Status)
 	}
+}
+
+func TestRuntimeCheckSupplyChain(t *testing.T) {
+	const digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	ctx := context.Background()
+	store := memory.New()
+	att := sc.Attestation{
+		Version: 1, Tenant: "payments", Repo: "acme/api", Digest: digest,
+		SBOM:      &sc.SBOM{Digest: digest, Format: "spdx-json"},
+		Signature: "issuer.example.com/ci",
+		Scan:      &sc.ScanReport{ImageDigest: digest},
+	}
+	data, _ := json.Marshal(att)
+	if _, err := store.UpsertFiles(ctx, guardianapi.MutationBatch{
+		Writes: []guardianapi.PathWrite{{
+			LogicalPath: manofsSupplyPath(digest),
+			Content:     data,
+		}},
+		Context: guardianapi.MutationContext{PrincipalID: "test"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &Runtime{
+		Store: store,
+		SupplyChain: &supplychainpkg.Checker{
+			Mode: sc.ModeEnforce, Root: "/.supplychain", Tenant: "payments",
+			Trust: sc.TrustRoot{RequireSignature: true, RequireSBOMDigest: true},
+		},
+	}
+	asset := taskdomain.AbstractAsset{
+		Type: assetdomain.TypeImageBuild, Name: "api",
+		Properties: map[string]any{"repository": "acme/api"},
+	}
+	outputs := map[string]string{"api.imageRef": "acme/api:v1", "api.imageDigest": digest}
+	result, checked, err := runtime.checkSupplyChain(ctx, "payments", asset, outputs)
+	if err != nil || !checked || result.Decision.Result != sc.ResultPass {
+		t.Fatalf("result=%+v checked=%v err=%v", result, checked, err)
+	}
+
+	// A Compute that deploys the same image is verified too.
+	compute := taskdomain.AbstractAsset{
+		Type: assetdomain.TypeCompute, Name: "api",
+		Properties: map[string]any{"image": "acme/api@" + digest},
+	}
+	result, checked, err = runtime.checkSupplyChain(ctx, "payments", compute, nil)
+	if err != nil || !checked || result.Decision.Result != sc.ResultPass {
+		t.Fatalf("compute result=%+v checked=%v err=%v", result, checked, err)
+	}
+	// A config asset is ignored.
+	_, checked, err = runtime.checkSupplyChain(ctx, "payments", taskdomain.AbstractAsset{Type: assetdomain.TypeConfig, Name: "api"}, outputs)
+	if err != nil || checked {
+		t.Fatalf("config checked=%v err=%v", checked, err)
+	}
+	// No image output means the build has not run yet.
+	_, checked, err = runtime.checkSupplyChain(ctx, "payments", asset, nil)
+	if err != nil || checked {
+		t.Fatalf("no outputs checked=%v err=%v", checked, err)
+	}
+
+	// Critical CVE blocks in enforce mode.
+	att.Scan.Vulnerabilities = []sc.Vulnerability{{ID: "CVE-2026-9", Severity: sc.SeverityCritical, Package: "openssl"}}
+	data, _ = json.Marshal(att)
+	if _, err := store.UpsertFiles(ctx, guardianapi.MutationBatch{
+		Writes:  []guardianapi.PathWrite{{LogicalPath: manofsSupplyPath(digest), Content: data}},
+		Context: guardianapi.MutationContext{PrincipalID: "test"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runtime.SupplyChain.PolicyTTL = time.Nanosecond
+	result, checked, err = runtime.checkSupplyChain(ctx, "payments", asset, outputs)
+	if err != nil || !checked || result.Decision.Result != sc.ResultBlock {
+		t.Fatalf("blocked result=%+v checked=%v err=%v", result, checked, err)
+	}
+}
+
+func TestImageRepository(t *testing.T) {
+	for _, tc := range []struct{ ref, want string }{
+		{"acme/api:v1", "acme/api"},
+		{"registry.local:5000/acme/api:v1", "registry.local:5000/acme/api"},
+		{"acme/api@sha256:abc", "acme/api"},
+		{"nginx", "nginx"},
+		{"registry.local:5000/nginx", "registry.local:5000/nginx"},
+	} {
+		if got := imageRepository(tc.ref); got != tc.want {
+			t.Fatalf("imageRepository(%q)=%q want %q", tc.ref, got, tc.want)
+		}
+	}
+}
+
+func manofsSupplyPath(digest string) string {
+	return supplychainpkg.AttestationPath("/.supplychain", "payments", "acme/api", digest)
 }

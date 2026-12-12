@@ -58,6 +58,23 @@ func (s *Server) requestHasInternalToken(r *http.Request) bool {
 	return provided != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1
 }
 
+// CanDispatchRunbook reports whether a request is a trusted machine runbook
+// or supply-chain mutation carrying the internal token. Guardiand uses it to
+// bypass the browser login wall for internal automation.
+func (s *Server) CanDispatchRunbook(r *http.Request) bool {
+	if s == nil || r == nil {
+		return false
+	}
+	if !strings.HasPrefix(r.URL.Path, "/api/runbooks/") && !strings.HasPrefix(r.URL.Path, "/api/supplychain/") {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return s.requestHasInternalToken(r)
+}
+
 // revealTokens reports whether this request may see raw pusher credentials.
 func (s *Server) revealTokens(r *http.Request) bool {
 	return strings.TrimSpace(r.URL.Query().Get("includeTokens")) == "1" && s.requestHasInternalToken(r)

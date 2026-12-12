@@ -558,3 +558,18 @@ func TestShouldInstrumentMonoFSRPC(t *testing.T) {
 		t.Fatal("unary MonoFS read should be instrumented")
 	}
 }
+
+func TestShouldReconnect(t *testing.T) {
+	if shouldReconnect(status.Error(codes.Canceled, "grpc: the client connection is closing")) {
+		t.Fatal("a closing connection must not trigger another reconnect")
+	}
+	if shouldReconnect(context.Canceled) {
+		t.Fatal("context cancellation must not trigger a reconnect")
+	}
+	if !shouldReconnect(status.Error(codes.Unavailable, "transport is closing")) {
+		t.Fatal("unavailable should trigger a reconnect")
+	}
+	if shouldReconnect(status.Error(codes.InvalidArgument, "bad request")) {
+		t.Fatal("non-transport errors must not trigger a reconnect")
+	}
+}

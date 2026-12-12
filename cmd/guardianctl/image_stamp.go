@@ -89,18 +89,21 @@ func stampImages(dir string, dryRun bool) error {
 				continue
 			}
 
+			changed := false
 			versionNode := findNode(assetNode, "version")
-			if versionNode != nil {
+			if versionNode != nil && versionNode.Value != imgEntry.Tag {
 				oldVersion := versionNode.Value
 				versionNode.Value = imgEntry.Tag
+				changed = true
 				fmt.Fprintf(os.Stderr, "  %s/%s: version %s -> %s\n", filepath.Base(intentPath), assetName, oldVersion, imgEntry.Tag)
 			}
-			modified = true
 
-			if imgEntry.ImageRef != "" {
+			if imgEntry.ImageRef != "" && getStringNode(propsNode, "sourceImage") != imgEntry.ImageRef {
 				setStringNode(propsNode, "sourceImage", imgEntry.ImageRef)
+				changed = true
 				fmt.Fprintf(os.Stderr, "  %s/%s: sourceImage=%s\n", filepath.Base(intentPath), assetName, imgEntry.ImageRef)
 			}
+			modified = modified || changed
 		}
 
 		if modified && !dryRun {

@@ -13,6 +13,7 @@ import {
   Network,
   Radar,
   Sparkles,
+  ShieldCheck,
   Workflow,
   X,
 } from "lucide";
@@ -38,6 +39,8 @@ import { initRegistryPanel, renderRegistryPanel } from "./registry";
 import { initUnmanagedPanel, renderUnmanagedPanel } from "./unmanaged";
 import { initTrafficPanel, renderTrafficPanel } from "./traffic";
 import { initBuilderPanel } from "./builder";
+import { initRunbooksPanel, renderRunbooksPanel } from "./runbooks";
+import { initSupplyChainPanel, renderSupplyChainPanel } from "./supplychain";
 import { initSetsPanel, renderSets, selectedSetName } from "./sets";
 import { initDisplaySwitcher } from "./display";
 
@@ -252,6 +255,8 @@ function buildPaletteCommands(): PaletteCommand[] {
     ["Unmanaged Stacks", "unmanagedPanel"],
     ["Pushers & Repos", "registryPanel"],
     ["Build", "builderPanel"],
+    ["Runbooks", "runbooksPanel"],
+    ["Supply chain", "supplyChainPanel"],
   ];
   const commands: PaletteCommand[] = panels.map(([label, panel]) => ({
     group: "Go to",
@@ -403,6 +408,7 @@ document.addEventListener("DOMContentLoaded", () => {
       History,
       Radar,
       Sparkles,
+      ShieldCheck,
       ExternalLink,
       X,
       Menu,
@@ -555,6 +561,7 @@ async function selectPartition(name: string, announce = true): Promise<void> {
     state.expandedAssetKey = "";
     state.expandedRolloutKeys = {};
     state.diagnosticDetails = {};
+    state.detail = null;
     state.history = null;
     state.historyLoading = false;
     state.historyError = "";
@@ -567,7 +574,29 @@ async function selectPartition(name: string, announce = true): Promise<void> {
   }
   syncLocationState();
   renderPartitionBrowser();
-  const detail = await fetchJSON(`/api/partitions/${encodeURIComponent(name)}`);
+  if (!samePartition) {
+    // Do not leave the previous partition's hero/cards on screen while the
+    // new detail request is in flight. MonoFS reads can take tens of seconds
+    // under load; stale content looked like the switch was ignored.
+    renderPartitionDetail();
+    renderHistory();
+    renderRollouts();
+    renderTopologyPanel();
+    renderPageChrome();
+  }
+  let detail: any;
+  try {
+    detail = await fetchJSON(`/api/partitions/${encodeURIComponent(name)}`);
+  } catch (error) {
+    if (requestSeq === partitionRequestSeq && state.selectedPartition === name) {
+      const hero = document.getElementById("heroContent");
+      if (hero) {
+        hero.className = "empty-state text-sm text-text-muted";
+        hero.textContent = `Could not load ${name}: ${error instanceof Error ? error.message : "request failed"}`;
+      }
+    }
+    throw error;
+  }
   if (requestSeq !== partitionRequestSeq || state.selectedPartition !== name) {
     return;
   }
@@ -643,6 +672,12 @@ function activatePanel(panelId: string, scope?: PanelScope): void {
   if (panelId === "trafficPanel") {
     renderTrafficPanel(true).catch(handleError);
   }
+  if (panelId === "runbooksPanel") {
+    renderRunbooksPanel().catch(handleError);
+  }
+  if (panelId === "supplyChainPanel") {
+    renderSupplyChainPanel().catch(handleError);
+  }
   renderPageChrome();
   renderSets();
 
@@ -666,7 +701,7 @@ function hydrateStateFromLocation(): void {
   const set = params.get("set");
   if (set) state.selectedSet = set.trim();
   const panel = params.get("panel");
-  if (["overviewPanel", "trafficPanel", "builderPanel", "topologyPanel", "rolloutsPanel", "historyPanel", "scanPanel", "registryPanel", "unmanagedPanel", "setPanel"].includes(panel ?? "")) {
+  if (["overviewPanel", "trafficPanel", "builderPanel", "runbooksPanel", "supplyChainPanel", "topologyPanel", "rolloutsPanel", "historyPanel", "scanPanel", "registryPanel", "unmanagedPanel", "setPanel"].includes(panel ?? "")) {
     state.activePanel = panel!;
   }
   const rawLimit = Number.parseInt(params.get("historyLimit") ?? "", 10);
@@ -1006,7 +1041,9 @@ function renderPartitionDetail(): void {
 
   if (!detail) {
     hero.className = "loading-state text-sm text-text-muted";
-    hero.textContent = "Select a partition to inspect its current shape.";
+    hero.textContent = state.selectedPartition
+      ? `Loading ${state.selectedPartition}…`
+      : "Select a partition to inspect its current shape.";
     renderGlobalAttention();
     setDetailCardsVisible(false);
     renderPageChrome();
@@ -2866,6 +2903,8 @@ const PANEL_COPY: Record<string, { eyebrow: string; title: string }> = {
   unmanagedPanel: { eyebrow: "Control center", title: "Adopt" },
   scanPanel: { eyebrow: "Control center", title: "Adopt" },
   builderPanel:  { eyebrow: "Visual editor",  title: "Build" },
+  runbooksPanel: { eyebrow: "Operations",     title: "Runbooks" },
+  supplyChainPanel: { eyebrow: "Security",    title: "Supply chain" },
   topologyPanel: { eyebrow: "Deployment graph", title: "Topology" },
   rolloutsPanel: { eyebrow: "Release timeline", title: "Rollouts" },
   historyPanel:  { eyebrow: "Push timeline",    title: "History" },
@@ -2926,6 +2965,12 @@ function renderPageChrome(): void {
   }
   if (activePanel === "trafficPanel") {
     subtitle = "Native cloud, Kubernetes, and lb-edge load balancers.";
+  }
+  if (activePanel === "runbooksPanel") {
+    subtitle = "Run versioned procedures, review history, and approve gated steps.";
+  }
+  if (activePanel === "supplyChainPanel") {
+    subtitle = "Inspect image attestations, policy decisions, and CVE waivers.";
   }
   if (activePanel === "setPanel") {
     subtitle = "Named group of partitions; membership is virtual.";
@@ -3544,6 +3589,8 @@ function wireEvents(): void {
   initRegistryPanel(handleError);
   initUnmanagedPanel(handleError);
   initTrafficPanel(handleError);
+  initRunbooksPanel(handleError);
+  initSupplyChainPanel(handleError);
   document.getElementById("adoptScanButton")?.addEventListener("click", () => activatePanel("scanPanel"));
   initSetsPanel({
     getOverview: () => state.overview,
