@@ -1,0 +1,26 @@
+version: 1
+id: pod-kill-staging
+name: Kill one replica and verify the service stays up
+tenant: default
+partition: staging
+target:
+  kind: selector
+  labels:
+    app: demo-api
+    namespace: staging
+  maxAffected: 1
+fault:
+  type: pod-kill
+  duration: 2m
+steadyState:
+  - kind: probe
+    probe: demo-api-health
+    expect:
+      status: up
+guards:
+  environment: staging
+  maxDuration: 5m
+  abortOn:
+    - slo:fast_burn
+    - probe:failures>=3
+approval: auto

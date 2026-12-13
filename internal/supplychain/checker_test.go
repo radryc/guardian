@@ -215,7 +215,7 @@ func TestFromEnv(t *testing.T) {
 		"GUARDIAN_SUPPLYCHAIN_MODE", "MONOFS_SUPPLYCHAIN_MODE",
 		"GUARDIAN_SUPPLYCHAIN_ROOT", "GUARDIAN_SUPPLYCHAIN_TENANT",
 		"GUARDIAN_SUPPLYCHAIN_REQUIRE_SIGNATURE", "GUARDIAN_SUPPLYCHAIN_REQUIRE_SBOM_DIGEST",
-		"GUARDIAN_SUPPLYCHAIN_ALLOWED_IDENTITIES",
+		"GUARDIAN_SUPPLYCHAIN_ALLOWED_IDENTITIES", "GUARDIAN_SUPPLYCHAIN_KMS",
 	} {
 		t.Setenv(name, "")
 	}
@@ -313,5 +313,17 @@ func TestFromEnvPolicyMode(t *testing.T) {
 	}
 	if checker.Mode != "" {
 		t.Fatalf("mode = %q, want document mode", checker.Mode)
+	}
+}
+
+func TestFromEnvKMS(t *testing.T) {
+	t.Setenv("GUARDIAN_SUPPLYCHAIN_MODE", "enforce")
+	t.Setenv("GUARDIAN_SUPPLYCHAIN_KMS", "awskms:///alias/strata-signing")
+	checker := FromEnv()
+	if checker == nil || !checker.Trust.RequireSignature {
+		t.Fatalf("checker=%+v", checker)
+	}
+	if len(checker.Trust.AllowedIdentities) != 1 || checker.Trust.AllowedIdentities[0] != "awskms:///alias/strata-signing" {
+		t.Fatalf("identities=%v", checker.Trust.AllowedIdentities)
 	}
 }

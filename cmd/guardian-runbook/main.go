@@ -53,6 +53,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return runbooksCommand(args[1:], stdout, stderr)
 	case "submit":
 		return submitCommand(args[1:], stdout, stderr)
+	case "sign-script":
+		return signScriptCommand(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -77,6 +79,8 @@ func usage(w io.Writer) {
   guardian-runbook deny|cancel --store-dir DIR --run ID --actor NAME
   guardian-runbook runs --store-dir DIR [--format text|json]
   guardian-runbook runbooks --store-dir DIR [--format text|json]
+  guardian-runbook sign-script --file script.sh [--key KEY]
+      (prints the hex HMAC-SHA256 to put in step.with.signature)
 `)
 }
 
@@ -93,6 +97,36 @@ func loadRunbook(path string) (*runbook.Runbook, error) {
 		return nil, err
 	}
 	return &rb, nil
+}
+
+func signScriptCommand(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("sign-script", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	file := flags.String("file", "", "script file to sign")
+	script := flags.String("script", "", "inline script text (alternative to --file)")
+	key := flags.String("key", os.Getenv("GUARDIAN_RUNBOOK_SCRIPT_SIGNING_KEY"), "HMAC key (or GUARDIAN_RUNBOOK_SCRIPT_SIGNING_KEY)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*key) == "" {
+		fmt.Fprintln(stderr, "--key or GUARDIAN_RUNBOOK_SCRIPT_SIGNING_KEY is required")
+		return 2
+	}
+	text := *script
+	if *file != "" {
+		data, err := os.ReadFile(*file)
+		if err != nil {
+			fmt.Fprintf(stderr, "read script: %v\n", err)
+			return 1
+		}
+		text = string(data)
+	}
+	if strings.TrimSpace(text) == "" {
+		fmt.Fprintln(stderr, "--file or --script is required")
+		return 2
+	}
+	fmt.Fprintln(stdout, runbook.SignScript([]byte(*key), text))
+	return 0
 }
 
 func validateCommand(args []string, stdout, stderr io.Writer) int {
@@ -138,6 +172,8 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	scriptNS := flags.String("script-namespace", "default", "namespace for script jobs")
 	scriptTimeout := flags.Duration("script-timeout", 5*time.Minute, "script job timeout")
 	kubectlPath := flags.String("kubectl", "kubectl", "kubectl binary for the script sandbox")
+	scriptSigningKey := flags.String("script-signing-key", os.Getenv("GUARDIAN_RUNBOOK_SCRIPT_SIGNING_KEY"), "HMAC key for signed script text (or GUARDIAN_RUNBOOK_SCRIPT_SIGNING_KEY)")
+	requireSignedScripts := flags.Bool("require-signed-scripts", false, "refuse unsigned script actions")
 	var scriptImages stringList
 	flags.Var(&scriptImages, "script-image", "allowlisted script image (repeatable)")
 	format := flags.String("format", "text", "text|json")
@@ -178,6 +214,8 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		scriptNS:      *scriptNS,
 		scriptTimeout: *scriptTimeout,
 		kubectl:       *kubectlPath,
+		scriptKey:     []byte(*scriptSigningKey),
+		requireSigned: *requireSignedScripts,
 	}}
 	run, err := engine.Start(context.Background(), *rb, values)
 	if err != nil {
@@ -217,6 +255,8 @@ type cliWorkerConfig struct {
 	scriptNS      string
 	scriptTimeout time.Duration
 	kubectl       string
+	scriptKey     string
+	requireSigned bool
 	incidentURL   string
 	incidentToken string
 }
@@ -233,6 +273,7 @@ func newCLIWorker(cfg cliWorkerConfig, stdout, stderr io.Writer) *runbook.Worker
 		monofsToken: cfg.monofsToken, allowWrites: cfg.allowWrites,
 		allowScript: cfg.allowScript, scriptImages: cfg.scriptImages,
 		scriptNS: cfg.scriptNS, scriptTimeout: cfg.scriptTimeout, kubectl: cfg.kubectl,
+		scriptKey: []byte(cfg.scriptKey), requireSigned: cfg.requireSigned,
 	}
 	return &runbook.Worker{
 		Store:              &runbook.FSStore{Dir: cfg.storeDir},
@@ -269,6 +310,8 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 	scriptNS := flags.String("script-namespace", "default", "namespace for script jobs")
 	scriptTimeout := flags.Duration("script-timeout", 5*time.Minute, "script job timeout")
 	kubectlPath := flags.String("kubectl", "kubectl", "kubectl binary for the script sandbox")
+	scriptSigningKey := flags.String("script-signing-key", os.Getenv("GUARDIAN_RUNBOOK_SCRIPT_SIGNING_KEY"), "HMAC key for signed script text (or GUARDIAN_RUNBOOK_SCRIPT_SIGNING_KEY)")
+	requireSignedScripts := flags.Bool("require-signed-scripts", false, "refuse unsigned script actions")
 	var scriptImages stringList
 	flags.Var(&scriptImages, "script-image", "allowlisted script image (repeatable)")
 	autoApprove := flags.Bool("auto-approve-non-prod", false, "release approval gates for non-production runbooks")
@@ -286,6 +329,7 @@ func workerCommand(args []string, stdout, stderr io.Writer) int {
 		monofsRouter: *monofsRouter, monofsToken: *monofsToken, allowWrites: *allowWrites,
 		autoApprove: *autoApprove, allowScript: *allowScript, scriptImages: scriptImages,
 		scriptNS: *scriptNS, scriptTimeout: *scriptTimeout, kubectl: *kubectlPath,
+		scriptKey: *scriptSigningKey, requireSigned: *requireSignedScripts,
 	}, stdout, stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -534,6 +578,8 @@ type localExecutor struct {
 	scriptNS      string
 	scriptTimeout time.Duration
 	kubectl       string
+	scriptKey     []byte
+	requireSigned bool
 	client        *http.Client
 }
 
@@ -627,6 +673,7 @@ func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step 
 			Image: strings.TrimSpace(with("image")), Script: with("script"),
 			Namespace: firstNonEmptyString(with("namespace"), e.scriptNS),
 			Timeout:   timeout, AllowNetwork: splitCSV(with("allowNetwork")),
+			Signature: with("signature"),
 		}
 		if e.dryRun {
 			return "dry-run script image=" + opts.Image, nil
@@ -634,6 +681,7 @@ func (e *localExecutor) ExecuteStep(ctx context.Context, run *runbook.Run, step 
 		sandbox := &runbook.ScriptSandbox{
 			Kubectl: firstNonEmptyString(e.kubectl, "kubectl"), Namespace: e.scriptNS,
 			ImageAllowlist: e.scriptImages, Timeout: e.scriptTimeout,
+			SigningKey: e.scriptKey, RequireSignature: e.requireSigned,
 		}
 		return sandbox.Run(ctx, opts)
 	case "kestrel.issue":

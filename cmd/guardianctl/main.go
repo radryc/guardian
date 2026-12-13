@@ -743,6 +743,7 @@ func registerCommands(store guardianapi.Store, printer *output.Printer) *command
 	reg.Register("supplychain", "waiver-remove", storeCommand(supplychainWaiverRemoveCommand(store, printer)))
 	reg.Register("supplychain", "attestation-put", storeCommand(supplychainAttestationPutCommand(store, printer)))
 	reg.Register("supplychain", "attestation-show", storeCommand(supplychainAttestationShowCommand(store, printer)))
+	reg.Register("supplychain", "admission-policy", supplychainAdmissionCommand(printer))
 	reg.Register("partition", "validate-local", partitionValidateLocalCommand(printer))
 	reg.Register("partition", "reconcile", storeCommand(partitionReconcileCommand(store, printer)))
 	reg.Register("partition", "tag", partitionTagCommand(printer))

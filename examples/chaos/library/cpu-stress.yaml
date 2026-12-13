@@ -1,0 +1,23 @@
+version: 1
+id: cpu-stress-staging
+name: Saturate one replica's CPU
+tenant: default
+partition: staging
+target:
+  kind: selector
+  labels:
+    app: demo-api
+    namespace: staging
+  maxAffected: 1
+fault:
+  type: cpu-stress
+  duration: 3m
+  parameters:
+    workers: "1"
+    load: "100"
+guards:
+  environment: staging
+  maxDuration: 5m
+  abortOn:
+    - slo:fast_burn
+approval: auto

@@ -38,6 +38,19 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
 	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
 	-o /out/audit-anchor ./cmd/audit-anchor
 
+# CLI/worker binaries used by the P0 chaos and runbook sequences. They are
+# plain Go builds (no otelc instrumentation): the workers are short-lived
+# CronJob/Deployment commands that talk to the Guardian API.
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
+	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+	-o /out/guardianctl ./cmd/guardianctl
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
+	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+	-o /out/guardian-chaos ./cmd/guardian-chaos
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
+	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+	-o /out/guardian-runbook ./cmd/guardian-runbook
+
 FROM alpine:3.21
 
 ARG BUILD_VERSION=dev
@@ -67,3 +80,40 @@ RUN chmod +x /usr/local/bin/guardian-entrypoint
 USER guardian
 
 ENTRYPOINT ["/usr/local/bin/guardian-entrypoint"]
+
+# Chaos worker image (P0-08). The worker drives Chaos Mesh through kubectl, so
+# the image carries a pinned kubectl alongside guardian-chaos.
+FROM alpine:3.21 AS chaos
+
+ARG TARGETARCH=amd64
+ARG KUBECTL_VERSION=v1.31.4
+
+RUN apk add --no-cache ca-certificates curl \
+ && curl -fsSL -o /usr/local/bin/kubectl \
+      "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" \
+ && chmod +x /usr/local/bin/kubectl \
+ && addgroup -S guardian && adduser -S -G guardian guardian
+
+COPY --from=build /out/guardian-chaos /usr/local/bin/guardian-chaos
+
+USER guardian
+ENTRYPOINT ["guardian-chaos"]
+
+# Runbook worker image (P0-06). Includes guardianctl (guardian actions) and
+# kubectl (script sandbox).
+FROM alpine:3.21 AS runbook
+
+ARG TARGETARCH=amd64
+ARG KUBECTL_VERSION=v1.31.4
+
+RUN apk add --no-cache ca-certificates curl \
+ && curl -fsSL -o /usr/local/bin/kubectl \
+      "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" \
+ && chmod +x /usr/local/bin/kubectl \
+ && addgroup -S guardian && adduser -S -G guardian guardian
+
+COPY --from=build /out/guardian-runbook /usr/local/bin/guardian-runbook
+COPY --from=build /out/guardianctl /usr/local/bin/guardianctl
+
+USER guardian
+ENTRYPOINT ["guardian-runbook"]
