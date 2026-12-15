@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/radryc/guardian/internal/config"
+	guardianflags "github.com/radryc/guardian/internal/flags"
 	kubernetesdriver "github.com/radryc/guardian/internal/pusher/drivers/kubernetes"
 	"github.com/radryc/guardian/internal/rollout"
 	"github.com/radryc/guardian/internal/rollout/traffic"
@@ -58,6 +59,11 @@ func newRolloutWorker(cfg *config.Config, store guardianapi.Store) (*rollout.Wor
 		analyzer = rollout.NewDoctorAnalyzer(doctorURL, token)
 	}
 	engine := rollout.New(kvs, trafficController, workloads, analyzer)
+	if featureFlagsEnabled() && doctorURL != "" {
+		token := strings.TrimSpace(os.Getenv("DOCTOR_QUERY_TOKEN"))
+		engine.Gate = guardianflags.NewDoctorSLOGate(doctorURL, token, "default", nil)
+		log.Printf("guardian rollout: SLO release gate enabled")
+	}
 	source := rollout.StoreSource{
 		Read: store,
 		OnError: func(partition string, err error) {
@@ -132,4 +138,9 @@ func withRolloutServiceToken(next http.Handler, uiServer *uiuipkg.Server, token 
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func featureFlagsEnabled() bool {
+	raw := strings.TrimSpace(strings.ToLower(os.Getenv("GUARDIAN_FEATURE_FLAGS_ENABLED")))
+	return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
 }

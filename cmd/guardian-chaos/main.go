@@ -114,6 +114,7 @@ func planCommand(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("plan", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	file := flags.String("file", "", "experiment YAML")
+	provider := flags.String("provider", "chaos-mesh", "chaos-mesh|aws-fis|gcp")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -122,7 +123,19 @@ func planCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "invalid: %v\n", err)
 		return 1
 	}
-	manifest, err := chaos.ChaosMeshManifest(*exp)
+	var manifest []byte
+	switch strings.ToLower(strings.TrimSpace(*provider)) {
+	case "", "chaos-mesh", "chaos":
+		manifest, err = chaos.ChaosMeshManifest(*exp)
+	case "aws-fis", "fis":
+		manifest, err = chaos.AWSFISExperimentTemplate(*exp)
+	case "gcp", "gke":
+		// GKE runs Chaos Mesh in-cluster; the same manifest is the GCP plan.
+		manifest, err = chaos.ChaosMeshManifest(*exp)
+	default:
+		fmt.Fprintf(stderr, "unknown --provider %q (chaos-mesh|aws-fis|gcp)\n", *provider)
+		return 2
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "plan: %v\n", err)
 		return 1

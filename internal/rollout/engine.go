@@ -107,6 +107,7 @@ type AnalysisPolicy struct {
 	OnMissingData      string
 	InsufficientAction string
 	Queries            []AnalysisQuery
+	SLOGate            *SLOGatePolicy
 }
 
 // RollingPlan configures rolling deployments.
@@ -196,6 +197,9 @@ type Execution struct {
 	RollingPaused  bool
 	RollingUpdated int
 	LastAnalysis   *AnalysisResult
+	GateDecision   *GateDecision
+	GateHistory    []GateDecision
+	GatePaused     bool
 	Evidence       []string
 	Reason         string
 
@@ -299,6 +303,7 @@ type Engine struct {
 	Traffic   traffic.TrafficController
 	Workloads WorkloadController
 	Analyzer  Analyzer
+	Gate      AnalysisGate
 	Now       func() time.Time
 }
 
@@ -416,6 +421,9 @@ func (e *Engine) advanceCanary(ctx context.Context, exec *Execution, now time.Ti
 		return e.save(ctx, exec)
 
 	case PhaseInitializing:
+		if out, handled, err := e.applyGate(ctx, exec, PhaseInitializing); handled {
+			return out, err
+		}
 		track, err := e.Workloads.ProvisionTrack(ctx, TrackRequest{
 			Partition: exec.Partition, Intent: exec.Intent, Asset: exec.Asset,
 			Track: "canary", Revision: exec.ToRevision, Replicas: max(1, exec.Spec.CanaryReplicas),
@@ -456,6 +464,12 @@ func (e *Engine) advanceCanary(ctx context.Context, exec *Execution, now time.Ti
 	case PhaseProgressing:
 		if exec.Paused {
 			return e.save(ctx, exec)
+		}
+		if now.Before(exec.PauseUntil) && !exec.GatePaused {
+			return e.save(ctx, exec)
+		}
+		if out, handled, err := e.applyGate(ctx, exec, PhaseProgressing); handled {
+			return out, err
 		}
 		if now.Before(exec.PauseUntil) {
 			return e.save(ctx, exec)
@@ -520,6 +534,9 @@ func (e *Engine) advanceCanary(ctx context.Context, exec *Execution, now time.Ti
 		return e.save(ctx, exec)
 
 	case PhasePromoting:
+		if out, handled, err := e.applyGate(ctx, exec, PhasePromoting); handled {
+			return out, err
+		}
 		canary := exec.Tracks["canary"]
 		baseline := exec.Tracks["baseline"]
 		if err := e.Workloads.Promote(ctx, PromoteRequest{
@@ -548,6 +565,9 @@ func (e *Engine) advanceBlueGreen(ctx context.Context, exec *Execution, now time
 		return e.save(ctx, exec)
 
 	case PhaseProvisioningGreen:
+		if out, handled, err := e.applyGate(ctx, exec, PhaseProvisioningGreen); handled {
+			return out, err
+		}
 		track, err := e.Workloads.ProvisionTrack(ctx, TrackRequest{
 			Partition: exec.Partition, Intent: exec.Intent, Asset: exec.Asset,
 			Track: "green", Revision: exec.ToRevision, Replicas: max(1, exec.Spec.GreenReplicas),
@@ -579,6 +599,9 @@ func (e *Engine) advanceBlueGreen(ctx context.Context, exec *Execution, now time
 		return e.save(ctx, exec)
 
 	case PhasePreSwitchAnalysis:
+		if out, handled, err := e.applyGate(ctx, exec, PhasePreSwitchAnalysis); handled {
+			return out, err
+		}
 		if e.Analyzer != nil {
 			res, err := e.Analyzer.Analyze(ctx, AnalysisRequest{Execution: cloneExecution(exec), Now: now})
 			if err != nil || !res.Pass || res.Insufficient {
@@ -616,6 +639,9 @@ func (e *Engine) advanceBlueGreen(ctx context.Context, exec *Execution, now time
 		return e.save(ctx, exec)
 
 	case PhasePromoting:
+		if out, handled, err := e.applyGate(ctx, exec, PhasePromoting); handled {
+			return out, err
+		}
 		green := exec.Tracks["green"]
 		blue := exec.Tracks["blue"]
 		if err := e.Workloads.Promote(ctx, PromoteRequest{
@@ -681,6 +707,9 @@ func (e *Engine) advanceRolling(ctx context.Context, exec *Execution, now time.T
 		return e.save(ctx, exec)
 
 	case PhaseRolling:
+		if out, handled, err := e.applyGate(ctx, exec, PhaseRolling); handled {
+			return out, err
+		}
 		if !exec.RollingStarted {
 			if err := e.Workloads.StartRolling(ctx, req); err != nil {
 				return e.saveFailure(ctx, exec, err)
@@ -973,6 +1002,11 @@ func cloneExecution(exec *Execution) *Execution {
 		a := *exec.LastAnalysis
 		out.LastAnalysis = &a
 	}
+	if exec.GateDecision != nil {
+		d := *exec.GateDecision
+		out.GateDecision = &d
+	}
+	out.GateHistory = append([]GateDecision(nil), exec.GateHistory...)
 	out.Evidence = append([]string(nil), exec.Evidence...)
 	out.Spec.Steps = append([]Step(nil), exec.Spec.Steps...)
 	return &out

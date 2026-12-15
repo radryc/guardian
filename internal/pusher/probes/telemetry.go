@@ -18,16 +18,22 @@ import (
 
 type otelExporter struct {
 	endpoint string
+	token    string
 	client   *http.Client
 }
 
-func newOTELExporter(endpoint string) *otelExporter {
+func newOTELExporter(endpoint, token string) *otelExporter {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		endpoint = deriveHTTPEndpoint(firstEnv("GUARDIAN_OTEL_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"))
 	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("GUARDIAN_OTEL_HTTP_TOKEN"))
+	}
 	return &otelExporter{
 		endpoint: strings.TrimRight(endpoint, "/"),
+		token:    token,
 		client:   &http.Client{Timeout: 10 * time.Second},
 	}
 }
@@ -143,6 +149,9 @@ func (e *otelExporter) send(ctx context.Context, path string, payload any) error
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(e.token) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(e.token))
+	}
 	resp, err := e.client.Do(req)
 	if err != nil {
 		return err

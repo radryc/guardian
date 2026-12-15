@@ -38,7 +38,22 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
 	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
 	-o /out/audit-anchor ./cmd/audit-anchor
 
-FROM alpine:3.21
+# CLI/worker binaries used by the P0 chaos and runbook sequences. They are
+# plain Go builds (no otelc instrumentation): the workers are short-lived
+# CronJob/Deployment commands that talk to the Guardian API.
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
+	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+	-o /out/guardianctl ./cmd/guardianctl
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
+	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+	-o /out/guardian-chaos ./cmd/guardian-chaos
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
+	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+	-o /out/guardian-runbook ./cmd/guardian-runbook
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
+	-ldflags "-s -w" -o /out/strata-flags ./cmd/strata-flags
+
+FROM alpine:3.21 AS guardiand
 
 ARG BUILD_VERSION=dev
 ARG BUILD_COMMIT=unknown
@@ -61,9 +76,64 @@ LABEL org.opencontainers.image.created=${BUILD_TIME}
 
 COPY --from=build /out/guardiand /usr/local/bin/guardiand
 COPY --from=build /out/audit-anchor /usr/local/bin/audit-anchor
+COPY --from=build /out/strata-flags /usr/local/bin/strata-flags
 COPY docker/entrypoint.sh /usr/local/bin/guardian-entrypoint
 
 RUN chmod +x /usr/local/bin/guardian-entrypoint
 USER guardian
 
 ENTRYPOINT ["/usr/local/bin/guardian-entrypoint"]
+
+# Chaos worker image (P0-08). The worker drives Chaos Mesh through kubectl, so
+# the image carries a pinned kubectl alongside guardian-chaos.
+FROM alpine:3.21 AS chaos
+
+ARG TARGETARCH=amd64
+ARG KUBECTL_VERSION=v1.31.4
+
+RUN apk add --no-cache ca-certificates curl \
+ && curl -fsSL -o /usr/local/bin/kubectl \
+      "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" \
+ && chmod +x /usr/local/bin/kubectl \
+ && addgroup -S guardian && adduser -S -G guardian guardian
+
+COPY --from=build /out/guardian-chaos /usr/local/bin/guardian-chaos
+
+USER guardian
+ENTRYPOINT ["guardian-chaos"]
+
+# Runbook worker image (P0-06). Includes guardianctl (guardian actions) and
+# kubectl (script sandbox).
+FROM alpine:3.21 AS runbook
+
+ARG TARGETARCH=amd64
+ARG KUBECTL_VERSION=v1.31.4
+
+RUN apk add --no-cache ca-certificates curl \
+ && curl -fsSL -o /usr/local/bin/kubectl \
+      "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" \
+ && chmod +x /usr/local/bin/kubectl \
+ && addgroup -S guardian && adduser -S -G guardian guardian
+
+COPY --from=build /out/guardian-runbook /usr/local/bin/guardian-runbook
+COPY --from=build /out/guardianctl /usr/local/bin/guardianctl
+
+USER guardian
+ENTRYPOINT ["guardian-runbook"]
+
+# Feature flag service (P1-11). Definitions live under /data/.flags in the
+# local/MonoFS-compatible YAML layout with a hash-chained audit log.
+FROM alpine:3.21 AS flags
+
+RUN apk add --no-cache ca-certificates && \
+    addgroup -S flags && adduser -S -G flags flags && \
+    mkdir -p /data && chown flags:flags /data
+
+COPY --from=build /out/strata-flags /usr/local/bin/strata-flags
+
+USER flags
+VOLUME ["/data"]
+ENV STRATA_FLAGS_LISTEN=:8089
+ENV STRATA_FLAGS_STORE_DIR=/data
+EXPOSE 8089
+ENTRYPOINT ["/usr/local/bin/strata-flags"]

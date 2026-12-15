@@ -29,13 +29,23 @@ func FromEnv() *Checker {
 	if root == "" {
 		root = defaultRoot
 	}
+	identities := splitList(os.Getenv("GUARDIAN_SUPPLYCHAIN_ALLOWED_IDENTITIES"))
+	requireSignature := envBool("GUARDIAN_SUPPLYCHAIN_REQUIRE_SIGNATURE")
+	// Air-gapped signing: the KMS key URI is both the signing key (used by
+	// cosign in the pipeline) and the attestation identity. Configuring it
+	// implicitly pins the trust root to that identity and requires a
+	// signature, so keyless identities cannot satisfy the policy.
+	if kms := splitList(os.Getenv("GUARDIAN_SUPPLYCHAIN_KMS")); len(kms) > 0 {
+		identities = append(identities, kms...)
+		requireSignature = true
+	}
 	return &Checker{
 		Mode:   mode,
 		Root:   root,
 		Tenant: strings.TrimSpace(os.Getenv("GUARDIAN_SUPPLYCHAIN_TENANT")),
 		Trust: sc.TrustRoot{
-			AllowedIdentities: splitList(os.Getenv("GUARDIAN_SUPPLYCHAIN_ALLOWED_IDENTITIES")),
-			RequireSignature:  envBool("GUARDIAN_SUPPLYCHAIN_REQUIRE_SIGNATURE"),
+			AllowedIdentities: identities,
+			RequireSignature:  requireSignature,
 			RequireSBOMDigest: envBoolDefault("GUARDIAN_SUPPLYCHAIN_REQUIRE_SBOM_DIGEST", true),
 		},
 	}

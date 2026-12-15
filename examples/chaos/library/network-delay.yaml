@@ -1,0 +1,23 @@
+version: 1
+id: network-delay-staging
+name: Inject 200ms latency into one replica
+tenant: default
+partition: staging
+target:
+  kind: selector
+  labels:
+    app: demo-api
+    namespace: staging
+  maxAffected: 1
+fault:
+  type: network-delay
+  duration: 5m
+  parameters:
+    latency: 200ms
+    jitter: 20ms
+guards:
+  environment: staging
+  maxDuration: 10m
+  abortOn:
+    - slo:fast_burn
+approval: auto

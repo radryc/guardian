@@ -3,7 +3,9 @@ package runbook
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"os/exec"
@@ -21,6 +23,13 @@ type ScriptSandbox struct {
 	ImageAllowlist   []string
 	Timeout          time.Duration
 	NetworkAllowlist []string
+	// SigningKey verifies the HMAC-SHA256 signature carried in
+	// ScriptOptions.Signature. When a key is configured, every script must be
+	// signed. RequireSignature forces the check even without a key (which
+	// then only accepts an empty key, i.e. refuses every script) so an
+	// operator cannot silently run unsigned text.
+	SigningKey       []byte
+	RequireSignature bool
 }
 
 // ScriptOptions is one script invocation.
@@ -30,6 +39,26 @@ type ScriptOptions struct {
 	Namespace    string
 	Timeout      time.Duration
 	AllowNetwork []string
+	// Signature is the hex HMAC-SHA256 of Script over ScriptSandbox.SigningKey.
+	Signature string
+}
+
+// SignScript returns the hex HMAC-SHA256 of script using key.
+func SignScript(key []byte, script string) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(script))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyScript checks a hex HMAC-SHA256 signature in constant time.
+func VerifyScript(key []byte, script, signature string) bool {
+	got, err := hex.DecodeString(strings.TrimSpace(signature))
+	if err != nil || len(got) == 0 {
+		return false
+	}
+	want := hmac.New(sha256.New, key)
+	_, _ = want.Write([]byte(script))
+	return subtle.ConstantTimeCompare(got, want.Sum(nil)) == 1
 }
 
 const scriptJobPrefix = "runbook-script-"
@@ -144,6 +173,9 @@ func scriptJobName(script string) string {
 // Run applies the Job, waits for completion, captures logs, and always reaps
 // both the Job and the NetworkPolicy.
 func (s *ScriptSandbox) Run(ctx context.Context, opts ScriptOptions) (string, error) {
+	if err := s.verifySignature(opts); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(opts.Namespace) == "" {
 		opts.Namespace = s.Namespace
 	}
@@ -194,6 +226,19 @@ func (s *ScriptSandbox) Run(ctx context.Context, opts ScriptOptions) (string, er
 		return "", fmt.Errorf("script logs: %w", err)
 	}
 	return RedactOutput(string(logs)), nil
+}
+
+func (s *ScriptSandbox) verifySignature(opts ScriptOptions) error {
+	if !s.RequireSignature && len(s.SigningKey) == 0 {
+		return nil
+	}
+	if len(s.SigningKey) == 0 {
+		return fmt.Errorf("runbook: signed script text is required but no signing key is configured")
+	}
+	if !VerifyScript(s.SigningKey, opts.Script, opts.Signature) {
+		return fmt.Errorf("runbook: script signature is missing or invalid")
+	}
+	return nil
 }
 
 func (s *ScriptSandbox) validateImage(image string) error {

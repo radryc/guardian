@@ -53,6 +53,7 @@ void initDisplaySwitcher();
 let partitionRequestSeq = 0;
 let historyRequestSeq = 0;
 let rolloutsRequestSeq = 0;
+let flagsRequestSeq = 0;
 const builder = initBuilderPanel({
   getSelectedPartition: () => state.selectedPartition,
   onOpenPartition: (name: string) => { selectPartition(name).catch(handleError); },
@@ -250,6 +251,7 @@ function buildPaletteCommands(): PaletteCommand[] {
     ["Traffic", "trafficPanel"],
     ["Topology", "topologyPanel"],
     ["Rollouts", "rolloutsPanel"],
+    ["Feature flags", "flagsPanel"],
     ["History", "historyPanel"],
     ["Scan & Import", "scanPanel"],
     ["Unmanaged Stacks", "unmanagedPanel"],
@@ -500,7 +502,12 @@ function scheduleRolloutsRefresh(): void {
   }
   state.rolloutsRefreshTimer = window.setTimeout(async () => {
     try {
-      await ensureRolloutsLoaded(true);
+      if (state.activePanel === "rolloutsPanel") {
+        await ensureRolloutsLoaded(true);
+      }
+      if (state.activePanel === "flagsPanel") {
+        await ensureFlagsLoaded(true);
+      }
     } catch {
       // Keep polling after transient fetch errors.
     } finally {
@@ -537,10 +544,14 @@ async function refreshOverview(loadSelected = true): Promise<void> {
     state.history = null;
     state.rollouts = null;
     state.rolloutExecutions = [];
+    state.flags = null;
+    state.flagsLoading = false;
+    state.flagsError = "";
     state.expandedRolloutKeys = {};
     renderPartitionDetail();
     renderHistory();
     renderRollouts();
+    renderFlags();
     renderTopologyPanel();
     syncLocationState();
   }
@@ -571,6 +582,9 @@ async function selectPartition(name: string, announce = true): Promise<void> {
     state.rolloutExecutions = [];
     state.rolloutExecutionsLoading = false;
     state.rolloutExecutionsError = "";
+    state.flags = null;
+    state.flagsLoading = false;
+    state.flagsError = "";
   }
   syncLocationState();
   renderPartitionBrowser();
@@ -581,6 +595,7 @@ async function selectPartition(name: string, announce = true): Promise<void> {
     renderPartitionDetail();
     renderHistory();
     renderRollouts();
+    renderFlags();
     renderTopologyPanel();
     renderPageChrome();
   }
@@ -604,6 +619,7 @@ async function selectPartition(name: string, announce = true): Promise<void> {
   renderPartitionDetail();
   renderHistory();
   renderRollouts();
+  renderFlags();
   renderTopologyPanel();
   renderPageChrome();
   if (state.activePanel === "historyPanel") {
@@ -611,6 +627,10 @@ async function selectPartition(name: string, announce = true): Promise<void> {
   }
   if (state.activePanel === "rolloutsPanel") {
     ensureRolloutsLoaded(samePartition).catch(handleError);
+    scheduleRolloutsRefresh();
+  }
+  if (state.activePanel === "flagsPanel") {
+    ensureFlagsLoaded(samePartition).catch(handleError);
     scheduleRolloutsRefresh();
   }
   if (state.activePanel === "builderPanel" && !samePartition) {
@@ -633,7 +653,7 @@ function activatePanel(panelId: string, scope?: PanelScope): void {
   document.querySelectorAll("[data-tab-target]").forEach((btn) => {
     btn.classList.toggle("active", (btn as HTMLElement).dataset.tabTarget === panelId);
   });
-  const navTarget = ["topologyPanel", "rolloutsPanel", "historyPanel", "setPanel"].includes(panelId)
+  const navTarget = ["topologyPanel", "rolloutsPanel", "flagsPanel", "historyPanel", "setPanel"].includes(panelId)
     ? "overviewPanel"
     : panelId === "scanPanel" ? "unmanagedPanel" : panelId;
   document.querySelectorAll<HTMLElement>(".nav-item[data-tab-target]").forEach((btn) => {
@@ -653,6 +673,7 @@ function activatePanel(panelId: string, scope?: PanelScope): void {
   renderPartitionDetail();
   renderHistory();
   renderRollouts();
+  renderFlags();
   if (panelId === "scanPanel" || panelId === "unmanagedPanel") {
     renderScanPanel({ targetPartition, resetTarget });
     renderUnmanagedPanel({ targetPartition, resetTarget });
@@ -688,7 +709,11 @@ function activatePanel(panelId: string, scope?: PanelScope): void {
     ensureRolloutsLoaded(true).catch(handleError);
     scheduleRolloutsRefresh();
   }
-  if (panelId !== "rolloutsPanel") {
+  if (panelId === "flagsPanel" && state.selectedPartition) {
+    ensureFlagsLoaded(true).catch(handleError);
+    scheduleRolloutsRefresh();
+  }
+  if (panelId !== "rolloutsPanel" && panelId !== "flagsPanel") {
     clearRolloutsRefresh();
   }
 }
@@ -701,7 +726,7 @@ function hydrateStateFromLocation(): void {
   const set = params.get("set");
   if (set) state.selectedSet = set.trim();
   const panel = params.get("panel");
-  if (["overviewPanel", "trafficPanel", "builderPanel", "runbooksPanel", "supplyChainPanel", "topologyPanel", "rolloutsPanel", "historyPanel", "scanPanel", "registryPanel", "unmanagedPanel", "setPanel"].includes(panel ?? "")) {
+  if (["overviewPanel", "trafficPanel", "builderPanel", "runbooksPanel", "supplyChainPanel", "topologyPanel", "rolloutsPanel", "flagsPanel", "historyPanel", "scanPanel", "registryPanel", "unmanagedPanel", "setPanel"].includes(panel ?? "")) {
     state.activePanel = panel!;
   }
   const rawLimit = Number.parseInt(params.get("historyLimit") ?? "", 10);
@@ -747,6 +772,45 @@ async function fetchPartitionRollouts(name: string): Promise<any> {
 async function fetchPartitionRolloutExecutions(name: string): Promise<any[]> {
   const response = await fetchJSON(`/api/rollouts?all=true&partition=${encodeURIComponent(name)}`);
   return Array.isArray(response?.rollouts) ? response.rollouts : [];
+}
+
+async function fetchPartitionFlags(name: string): Promise<any> {
+  return fetchJSON(`/api/flags?partition=${encodeURIComponent(name)}`);
+}
+
+async function ensureFlagsLoaded(force = false): Promise<void> {
+  if (!state.selectedPartition) {
+    state.flags = null;
+    state.flagsLoading = false;
+    state.flagsError = "";
+    renderFlags();
+    return;
+  }
+  if (state.flagsLoading) return;
+  if (!force && state.flags) {
+    renderFlags();
+    return;
+  }
+  const partition = state.selectedPartition;
+  const requestSeq = ++flagsRequestSeq;
+  state.flagsLoading = true;
+  state.flagsError = "";
+  renderFlags();
+  try {
+    const result = await fetchPartitionFlags(partition);
+    if (requestSeq !== flagsRequestSeq || state.selectedPartition !== partition) return;
+    state.flags = result;
+  } catch (error: any) {
+    if (requestSeq !== flagsRequestSeq || state.selectedPartition !== partition) return;
+    state.flags = null;
+    state.flagsError = error?.message ?? "Failed to load feature flags.";
+  } finally {
+    if (requestSeq === flagsRequestSeq) {
+      state.flagsLoading = false;
+      renderFlags();
+      renderPageChrome();
+    }
+  }
 }
 
 function syncHistoryControlsFromState(): void {
@@ -1809,6 +1873,105 @@ function renderRollouts(): void {
   });
 }
 
+// ── Flags: main render ──────────────────────────────────────────────────────
+
+function renderFlags(): void {
+  const container = document.getElementById("flagsList");
+  const countEl = document.getElementById("flagsCount");
+  if (!container) return;
+
+  const setCount = (value: number) => {
+    if (countEl) countEl.textContent = String(value);
+  };
+  const showMessage = (message: string, className = "empty-state text-sm text-text-muted") => {
+    container.className = className;
+    container.textContent = message;
+  };
+
+  if (!state.selectedPartition) {
+    setCount(0);
+    showMessage("Select a partition to inspect feature flags.");
+    return;
+  }
+  const data = state.flags;
+  const flags: any[] = Array.isArray(data?.flags) ? data.flags : [];
+  setCount(flags.length);
+
+  if (state.flagsLoading && !data) {
+    showMessage("Loading feature flags…", "loading-state text-sm text-text-muted");
+    return;
+  }
+  if (state.flagsError) {
+    showMessage(state.flagsError);
+    return;
+  }
+  if (!data) {
+    showMessage("Feature flags have not been loaded yet.");
+    return;
+  }
+  if (!data.enabled) {
+    showMessage(data.warning || "Feature flags are disabled for this Guardian deployment.");
+    return;
+  }
+  if (!flags.length) {
+    showMessage(`No feature flags are defined for ${data.tenant ?? "default"}/${data.partition ?? state.selectedPartition}.`);
+    return;
+  }
+
+  const meta = `<div class="flags-meta">
+    <span>tenant <code>${escapeHtml(String(data.tenant ?? "default"))}</code></span>
+    <span>partition <code>${escapeHtml(String(data.partition ?? state.selectedPartition))}</code></span>
+    ${data.version ? `<span>version <strong>${escapeHtml(String(data.version))}</strong></span>` : ""}
+    ${data.generatedAt ? `<span>updated ${escapeHtml(formatDateTime(String(data.generatedAt)))}</span>` : ""}
+  </div>`;
+  container.className = "flags-list";
+  container.innerHTML = meta + flags.map((flag) => renderFlagCard(flag)).join("");
+}
+
+function formatFlagValue(value: any): string {
+  if (typeof value === "string") return value;
+  try { return JSON.stringify(value); } catch { return String(value); }
+}
+
+function renderFlagCard(flag: any): string {
+  const key = String(flag?.key ?? "—");
+  const variants = flag?.variants && typeof flag.variants === "object" ? Object.entries(flag.variants) : [];
+  const targeting: any[] = Array.isArray(flag?.targeting) ? flag.targeting : [];
+  const rollout = flag?.rollout && typeof flag.rollout === "object" ? flag.rollout : null;
+  const rolloutPct = rollout ? Number(rollout.percentage ?? 0) : 0;
+  const stickiness = rollout?.stickiness ?? {};
+  return `
+    <article class="flag-card${flag?.killSwitch ? " flag-card-killed" : ""}">
+      <div class="flag-card-head">
+        <div class="flag-card-title">
+          <code class="flag-key">${escapeHtml(key)}</code>
+          ${flag?.description ? `<span class="flag-description">${escapeHtml(String(flag.description))}</span>` : ""}
+        </div>
+        <div class="flag-badges">
+          ${flag?.killSwitch ? `<span class="badge badge-failing">kill switch on</span>` : ""}
+          ${flag?.disabled ? `<span class="badge badge-neutral">disabled</span>` : ""}
+          ${rollout ? `<span class="badge badge-pending">rollout ${escapeHtml(String(rolloutPct))}%</span>` : ""}
+          ${targeting.length ? `<span class="badge badge-attention">${targeting.length} targeting rule${targeting.length === 1 ? "" : "s"}</span>` : ""}
+          <span class="pill">default <code>${escapeHtml(String(flag?.defaultVariant ?? "—"))}</code></span>
+          ${flag?.version !== undefined ? `<span class="pill">v${escapeHtml(String(flag.version))}</span>` : ""}
+        </div>
+      </div>
+      <div class="flag-variants">
+        ${variants.map(([name, value]) => `<span class="flag-variant"><code>${escapeHtml(String(name))}</code> = ${escapeHtml(formatFlagValue(value))}</span>`).join("")}
+      </div>
+      ${rollout ? `<div class="flag-meta">
+        <span>rollout variant <code>${escapeHtml(String(rollout.variant ?? "on"))}</code></span>
+        <span>stickiness <code>${escapeHtml(String(stickiness.attribute ?? "user_id"))}</code></span>
+        ${stickiness.salt ? `<span>salt <code>${escapeHtml(String(stickiness.salt))}</code></span>` : ""}
+        ${flag?.onError ? `<span>on error <code>${escapeHtml(String(flag.onError))}</code></span>` : ""}
+      </div>` : ""}
+      ${targeting.length ? `<div class="flag-targeting">
+        ${targeting.map((rule: any) => `<span class="flag-rule"><code>${escapeHtml(String(rule?.attribute ?? ""))}</code> ${escapeHtml(String(rule?.operator ?? "in"))} <code>${escapeHtml((Array.isArray(rule?.values) ? rule.values : []).join(", "))}</code>${rule?.variant ? ` → <code>${escapeHtml(String(rule.variant))}</code>` : ""}</span>`).join("")}
+      </div>` : ""}
+    </article>
+  `;
+}
+
 function rolloutConfigsFromDetail(): any[] {
   const out: any[] = [];
   for (const intent of state.detail?.intents ?? []) {
@@ -1863,6 +2026,7 @@ function renderRolloutConfigCard(config: any): string {
   const workload = rollout.workload ?? {};
   const deployment = String(workload.deployment ?? config.deployment ?? "").trim() || "workload auto-resolved";
   const metrics: any[] = Array.isArray(rollout.analysis?.metrics) ? rollout.analysis.metrics : [];
+  const sloGate = rollout.analysis?.sloGate && typeof rollout.analysis.sloGate === "object" ? rollout.analysis.sloGate : null;
   const stages = rolloutConfigStages(rollout);
   return `
     <article class="rollout-config-card">
@@ -1880,6 +2044,11 @@ function renderRolloutConfigCard(config: any): string {
         ${rollout.analysis?.onMissingData ? `<span>missing data: ${escapeHtml(String(rollout.analysis.onMissingData))}</span>` : ""}
         ${rollout.analysis?.insufficientSamplesAction ? `<span>insufficient: ${escapeHtml(String(rollout.analysis.insufficientSamplesAction))}</span>` : ""}
       </div>
+      ${sloGate ? `<div class="rollout-config-sub rollout-gate-config">
+        <span>SLO gate <strong>${escapeHtml(String(sloGate.mode ?? "observe"))}</strong></span>
+        <span>${sloGate.sloId ? `SLO <code>${escapeHtml(String(sloGate.sloId))}</code>` : "partition SLO"}</span>
+        ${sloGate.requireSLO ? `<span>require SLO</span>` : ""}
+      </div>` : ""}
       ${stages ? `<div class="rollout-config-stages">${stages}</div>` : ""}
       <div class="rollout-query-block">
         <div class="rollout-query-heading">Health queries <span class="pill">${metrics.length}</span></div>
@@ -1948,6 +2117,14 @@ function renderRolloutExecutionCard(exec: any): string {
   const phases = rolloutPhases(strategy);
   const metrics: any[] = Array.isArray(spec?.Analysis?.Queries) ? spec.Analysis.Queries : [];
   const reason = String(exec?.Reason ?? "").trim();
+  const gate = exec?.GateDecision ?? exec?.gateDecision ?? null;
+  const gateHistory: any[] = Array.isArray(exec?.GateHistory)
+    ? exec.GateHistory
+    : Array.isArray(exec?.gateHistory)
+      ? exec.gateHistory
+      : [];
+  const gatePaused = Boolean(exec?.GatePaused ?? exec?.gatePaused);
+  const sloGatePolicy = spec?.Analysis?.SLOGate ?? spec?.Analysis?.sloGate ?? null;
   return `
     <article class="rollout-exec-card">
       <div class="rollout-exec-head">
@@ -1957,6 +2134,7 @@ function renderRolloutExecutionCard(exec: any): string {
           ${rolloutStrategyBadge(strategy)}
         </div>
         <div class="flex items-center gap-2 flex-wrap">
+          ${gatePaused ? `<span class="rollout-phase-badge rollout-phase-paused">Gate hold</span>` : ""}
           ${phase === "Paused" ? `<span class="rollout-phase-badge rollout-phase-paused">Paused</span>` : ""}
           ${phase === "RollingBack" || phase === "RolledBack" ? `<span class="rollout-phase-badge rollout-phase-rollback">${escapeHtml(phase)}</span>` : ""}
           <span class="rollout-phase-badge rollout-phase-${escapeHtml(phase.toLowerCase())}">${escapeHtml(phase)}</span>
@@ -1972,8 +2150,54 @@ function renderRolloutExecutionCard(exec: any): string {
         ${exec?.CreatedAt ? `<span>${escapeHtml(formatDateTime(String(exec.CreatedAt)))}</span>` : ""}
       </div>
       ${reason ? `<div class="rollout-exec-reason">${escapeHtml(reason)}</div>` : ""}
+      ${gate ? renderRolloutGateDecision(gate, gateHistory) : (sloGatePolicy ? `<div class="rollout-gate-box rollout-gate-pending">SLO gate configured (<code>${escapeHtml(String(sloGatePolicy.Mode ?? sloGatePolicy.mode ?? "observe"))}</code>) — no decision recorded yet.</div>` : "")}
       ${metrics.length ? `<div class="rollout-query-block"><div class="rollout-query-heading">Health queries</div>${renderQueryRows(metrics.map((q: any) => ({ name: q.Name, query: q.Query, maxDeviationRatio: q.MaxDeviationRatio, hardCap: q.HardCap, minValue: q.MinValue })))}</div>` : ""}
     </article>
+  `;
+}
+
+function gateActionLabel(value: any): string {
+  return String(value ?? "").trim().toLowerCase();
+}
+
+function renderRolloutGateDecision(gate: any, history: any[]): string {
+  const action = gateActionLabel(gate?.action ?? gate?.Action ?? "hold");
+  const state = String(gate?.state ?? gate?.State ?? "").trim();
+  const mode = String(gate?.mode ?? gate?.Mode ?? "observe").trim();
+  const sloId = String(gate?.sloId ?? gate?.SLOID ?? "").trim();
+  const message = String(gate?.message ?? gate?.Message ?? "").trim();
+  const enforced = Boolean(gate?.enforced ?? gate?.Enforced);
+  const warning = Boolean(gate?.warning ?? gate?.Warning);
+  const checkedAt = String(gate?.checkedAt ?? gate?.CheckedAt ?? "").trim();
+  const latest = history.length ? history.slice(-8).reverse() : [];
+  return `
+    <div class="rollout-gate-box rollout-gate-${escapeAttr(action)}">
+      <div class="rollout-gate-head">
+        <span class="rollout-gate-badge">SLO gate · ${escapeHtml(action)}${state ? ` · ${escapeHtml(state)}` : ""}</span>
+        <span class="pill">${escapeHtml(mode)}${enforced ? " · enforced" : " · observe"}</span>
+        ${warning ? `<span class="badge badge-attention">warning</span>` : ""}
+        ${sloId ? `<span class="pill">SLO <code>${escapeHtml(sloId)}</code></span>` : ""}
+        ${checkedAt ? `<span class="rollout-gate-time">${escapeHtml(formatDateTime(checkedAt))}</span>` : ""}
+      </div>
+      ${message ? `<div class="rollout-gate-message">${escapeHtml(message)}</div>` : ""}
+      ${latest.length ? `<details class="rollout-gate-history">
+        <summary>Gate history (${history.length})</summary>
+        <div class="rollout-gate-history-list">
+          ${latest.map((item: any) => {
+            const itemAction = gateActionLabel(item?.action ?? item?.Action ?? "hold");
+            const itemState = String(item?.state ?? item?.State ?? "").trim();
+            const itemMessage = String(item?.message ?? item?.Message ?? "").trim();
+            const itemChecked = String(item?.checkedAt ?? item?.CheckedAt ?? "").trim();
+            return `<div class="rollout-gate-history-row">
+              <span class="rollout-gate-history-action">${escapeHtml(itemAction)}</span>
+              <span>${escapeHtml(itemState || "—")}</span>
+              <span class="rollout-gate-history-message">${escapeHtml(itemMessage || "—")}</span>
+              ${itemChecked ? `<span class="rollout-gate-time">${escapeHtml(formatDateTime(itemChecked))}</span>` : ""}
+            </div>`;
+          }).join("")}
+        </div>
+      </details>` : ""}
+    </div>
   `;
 }
 
@@ -2907,6 +3131,7 @@ const PANEL_COPY: Record<string, { eyebrow: string; title: string }> = {
   supplyChainPanel: { eyebrow: "Security",    title: "Supply chain" },
   topologyPanel: { eyebrow: "Deployment graph", title: "Topology" },
   rolloutsPanel: { eyebrow: "Release timeline", title: "Rollouts" },
+  flagsPanel:    { eyebrow: "Release controls", title: "Feature flags" },
   historyPanel:  { eyebrow: "Push timeline",    title: "History" },
 };
 
@@ -2923,7 +3148,7 @@ function renderPageChrome(): void {
     const el = document.getElementById(id);
     if (el) el.style.display = visible ? "" : "none";
   };
-  const partitionScoped = ["overviewPanel", "topologyPanel", "rolloutsPanel", "historyPanel"].includes(activePanel);
+  const partitionScoped = ["overviewPanel", "topologyPanel", "rolloutsPanel", "flagsPanel", "historyPanel"].includes(activePanel);
   set("appGridSection", showOverviewChooser);
   set("setCardsSection", showOverviewChooser);
   set("summaryGrid", false);
@@ -2986,6 +3211,11 @@ function renderPageChrome(): void {
   if (activePanel === "rolloutsPanel") {
     subtitle = detail ? `Review archived rollout changes for ${detail.partition.manifest.metadata.name}.` : "Select a partition to inspect rollout history.";
     pills = detail ? `<span class="pill">${escapeHtml(detail.partition.manifest.metadata.name)}</span><span class="pill">${state.rollouts?.rollouts?.length ?? 0} rollouts</span>` : "";
+  }
+  if (activePanel === "flagsPanel") {
+    const flagCount = Array.isArray(state.flags?.flags) ? state.flags.flags.length : 0;
+    subtitle = detail ? `Inspect service-owned feature flags and kill switches for ${detail.partition.manifest.metadata.name}.` : "Select a partition to inspect feature flags.";
+    pills = detail ? `<span class="pill">${escapeHtml(detail.partition.manifest.metadata.name)}</span><span class="pill">${flagCount} flags</span>${state.flags?.enabled ? "" : `<span class="pill">disabled</span>`}` : "";
   }
   if (activePanel === "historyPanel") {
     subtitle = detail ? `Review deployments and state changes for ${detail.partition.manifest.metadata.name}.` : "Select a partition to inspect history.";

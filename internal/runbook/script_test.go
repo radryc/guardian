@@ -84,3 +84,31 @@ func TestScriptSandboxRun(t *testing.T) {
 		t.Fatal("empty allowlist should fail")
 	}
 }
+
+func TestScriptSignature(t *testing.T) {
+	key := []byte("test-key")
+	script := "echo hi\n"
+	signature := SignScript(key, script)
+	if !VerifyScript(key, script, signature) {
+		t.Fatal("signature did not verify")
+	}
+	if VerifyScript(key, script, "deadbeef") {
+		t.Fatal("bad signature verified")
+	}
+	if VerifyScript([]byte("other"), script, signature) {
+		t.Fatal("signature verified with the wrong key")
+	}
+
+	sandbox := &ScriptSandbox{SigningKey: key}
+	if err := sandbox.verifySignature(ScriptOptions{Script: script}); err == nil {
+		t.Fatal("unsigned script accepted")
+	}
+	if err := sandbox.verifySignature(ScriptOptions{Script: script, Signature: signature}); err != nil {
+		t.Fatalf("signed script rejected: %v", err)
+	}
+
+	required := &ScriptSandbox{RequireSignature: true}
+	if err := required.verifySignature(ScriptOptions{Script: script}); err == nil {
+		t.Fatal("unsigned script accepted without a key")
+	}
+}

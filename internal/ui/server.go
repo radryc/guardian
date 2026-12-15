@@ -97,6 +97,17 @@ type Options struct {
 	AuditEmitter audit.Emitter
 	// DisplayProfiles stores presentation-only display-key profiles.
 	DisplayProfiles *displaypkg.Service
+	// FlagsServiceURL is the read-only strata-flags API URL. Empty disables
+	// the flags panel and returns default evaluations.
+	FlagsServiceURL string
+	// FlagsServiceToken is an optional Bearer token used for flags API reads
+	// and Agent-proxied evaluations.
+	FlagsServiceToken string
+	// FlagsTenant scopes flags reads; defaults to "default".
+	FlagsTenant string
+	// FeatureFlagsEnabled mirrors GUARDIAN_FEATURE_FLAGS_ENABLED. When false
+	// every evaluation returns the caller default and no flags are exposed.
+	FeatureFlagsEnabled bool
 }
 
 type ClientConfig struct {
@@ -141,6 +152,10 @@ type Server struct {
 	runbooksMu               sync.Mutex
 	runbooksCache            *RunbooksResponse
 	runbooksCacheAt          time.Time
+	flagsServiceURL          string
+	flagsServiceToken        string
+	flagsTenant              string
+	featureFlagsEnabled      bool
 	index                    *template.Template
 	static                   http.Handler
 	mux                      http.Handler
@@ -359,6 +374,10 @@ func New(opts Options) (*Server, error) {
 		enableHSTS:               opts.EnableHSTS,
 		auditEmitter:             opts.AuditEmitter,
 		displayProfiles:          opts.DisplayProfiles,
+		flagsServiceURL:          strings.TrimRight(strings.TrimSpace(opts.FlagsServiceURL), "/"),
+		flagsServiceToken:        strings.TrimSpace(opts.FlagsServiceToken),
+		flagsTenant:              defaultString(strings.TrimSpace(opts.FlagsTenant), "default"),
+		featureFlagsEnabled:      opts.FeatureFlagsEnabled,
 		runbooks: &runbookpkg.Worker{
 			Store:       runbookpkg.NewManagedStore(opts.Store, opts.Store, strings.TrimSpace(opts.PrincipalID), "runbook ui"),
 			RunbookRoot: "/.runbooks",
@@ -708,6 +727,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/partitions/", s.handlePartitionRoute)
 	mux.HandleFunc("/api/rollouts", s.handleRollouts)
 	mux.HandleFunc("/api/rollouts/", s.handleRolloutRoute)
+	mux.HandleFunc("/api/flags", s.handleFlags)
+	mux.HandleFunc("/api/flags/evaluate", s.handleFlagsEvaluate)
 	mux.HandleFunc("/api/traffic/loadbalancers", s.handleLBInventory)
 	mux.HandleFunc("/api/traffic/actions", s.handleLBTrafficAction)
 	mux.HandleFunc("/api/scans", s.handleScans)

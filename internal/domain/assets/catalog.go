@@ -322,6 +322,49 @@ var catalogTemplates = map[string]CatalogTemplate{
 		Fields: k8sResourceCatalogFields(),
 		Hints:  hints(k8sResourceCatalogFields()),
 	},
+	assetdomain.TypeHelmRelease: {
+		Type:        assetdomain.TypeHelmRelease,
+		Title:       "Helm release",
+		Description: "Install, upgrade, diff, and roll back one Helm chart release through the Kubernetes pusher Helm SDK.",
+		Icon:        "⎈",
+		Category:    "Compute",
+		Template: map[string]any{
+			"releaseName": "example",
+			"namespace":   "",
+			"chart": map[string]any{
+				"path": "/partitions/example/payloads/charts/example-1.0.0.tgz",
+			},
+			"atomic": true,
+			"wait":   true,
+			"crds":   "skip",
+		},
+		Fields: helmReleaseCatalogFields(),
+		Hints:  hints(helmReleaseCatalogFields()),
+	},
+	assetdomain.TypeKustomizeApp: {
+		Type:        assetdomain.TypeKustomizeApp,
+		Title:       "Kustomize app",
+		Description: "Render a Kustomize base/overlay tree from MonoFS and apply the result through the standard Kubernetes manifest path.",
+		Icon:        "🧩",
+		Category:    "Compute",
+		Template: map[string]any{
+			"path": "/partitions/example/payloads/kustomize/base",
+		},
+		Fields: kustomizeAppCatalogFields(),
+		Hints:  hints(kustomizeAppCatalogFields()),
+	},
+	assetdomain.TypeCluster: {
+		Type:        assetdomain.TypeCluster,
+		Title:       "Kubernetes cluster inventory",
+		Description: "Read-only cluster inventory: Kubernetes server version, node list, and kubelet minor-version skew. Guardian does not provision or upgrade clusters.",
+		Icon:        "🌐",
+		Category:    "Compute",
+		Template: map[string]any{
+			"provider": "kubernetes",
+		},
+		Fields: clusterCatalogFields(),
+		Hints:  hints(clusterCatalogFields()),
+	},
 }
 
 func Catalog() []CatalogTemplate {
@@ -601,6 +644,42 @@ func configCatalogFields() []CatalogField {
 func k8sResourceCatalogFields() []CatalogField {
 	return []CatalogField{
 		{Path: "namespace", Title: "Namespace", Control: "text", Description: "Optional namespace for the applied manifest documents; defaults to the target namespace."},
+	}
+}
+
+func clusterCatalogFields() []CatalogField {
+	return []CatalogField{
+		{Path: "provider", Title: "Provider", Control: "select", Options: []string{"kubernetes"}, Description: "Cluster provider. Only read-only Kubernetes inventory is supported."},
+		{Path: "name", Title: "Cluster name", Control: "text", Placeholder: "k8s-main", Description: "Optional logical cluster name; defaults to the intent target cluster."},
+	}
+}
+
+func kustomizeAppCatalogFields() []CatalogField {
+	return []CatalogField{
+		{Path: "path", Title: "Kustomization path", Control: "text", Placeholder: "/partitions/example/payloads/kustomize/base", Description: "Absolute MonoFS logical directory containing kustomization.yaml and its referenced files."},
+		{Path: "overlays", Title: "Overlays JSON", Control: "json", Description: "Optional relative overlay directories under path to render instead of the base."},
+		{Path: "namespace", Title: "Namespace", Control: "text", Placeholder: "default", Description: "Target namespace for the rendered resources; defaults to the intent target namespace."},
+	}
+}
+
+func helmReleaseCatalogFields() []CatalogField {
+	return []CatalogField{
+		{Path: "releaseName", Title: "Release name", Control: "text", Placeholder: "checkout-api", Description: "Helm release name. One release is one deployable unit in Guardian."},
+		{Path: "namespace", Title: "Namespace", Control: "text", Placeholder: "default", Description: "Target namespace; defaults to the intent target namespace."},
+		{Path: "chart.path", Title: "Chart payload path", Control: "text", Placeholder: "/partitions/example/payloads/charts/app-1.0.0.tgz", Description: "MonoFS logical path to a packaged .tgz chart (alternative to chart.repo/name/version or chart.oci)."},
+		{Path: "chart.repo", Title: "Chart repository URL", Control: "text", Placeholder: "https://charts.example.com", Description: "HTTP(S) Helm chart repository URL."},
+		{Path: "chart.name", Title: "Chart name", Control: "text", Placeholder: "app", Description: "Chart name inside the repository."},
+		{Path: "chart.version", Title: "Chart version", Control: "text", Placeholder: "1.2.3", Description: "Exact chart version or semver constraint."},
+		{Path: "chart.oci", Title: "OCI chart reference", Control: "text", Placeholder: "oci://ghcr.io/example/charts/app", Description: "Fully qualified OCI chart reference."},
+		{Path: "values", Title: "Values", Control: "json", Description: "Inline non-secret Helm values. Use valuesFrom for secrets."},
+		{Path: "valuesFrom", Title: "Values references", Control: "json", Description: "Ordered list of value sources: secretRef, configMapRef, or monofsPath. Secret values are redacted."},
+		{Path: "atomic", Title: "Atomic", Control: "boolean", Description: "Roll back automatically when an install/upgrade fails."},
+		{Path: "wait", Title: "Wait", Control: "boolean", Description: "Wait for release resources to become ready."},
+		{Path: "timeout", Title: "Timeout", Control: "text", Placeholder: "5m", Description: "Go duration for wait/hooks/rollback operations."},
+		{Path: "crds", Title: "CRD policy", Control: "select", Options: []string{"skip", "create", "createReplace"}, Description: "skip requires CRDs to exist; create installs and waits for Established; createReplace replaces incompatible CRDs."},
+		{Path: "hooks", Title: "Allow hooks", Control: "boolean", Description: "Allow Helm pre/post hooks. Charts with hooks are rejected when false."},
+		{Path: "maxHistory", Title: "Max history", Control: "text", Placeholder: "10", Description: "Maximum Helm revisions retained for the release."},
+		{Path: "adopt", Title: "Adopt existing release", Control: "boolean", Description: "Allow taking over an existing release only when release name, namespace, chart, and version match."},
 	}
 }
 

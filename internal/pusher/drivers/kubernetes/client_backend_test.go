@@ -96,6 +96,26 @@ func TestDeploymentManifestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDecodeDeploymentPreservesZeroReplicas(t *testing.T) {
+	raw := []byte(`{"metadata":{"name":"app"},"spec":{"replicas":0,"template":{"spec":{"containers":[{"name":"app","image":"demo:v1"}]}}}}`)
+	got, err := decodeDeployment("platform", raw)
+	if err != nil {
+		t.Fatalf("decodeDeployment() error = %v", err)
+	}
+	if got.Replicas != 0 {
+		t.Fatalf("Replicas = %d, want 0", got.Replicas)
+	}
+	// A missing replicas field still defaults to Kubernetes' implicit 1.
+	rawMissing := []byte(`{"metadata":{"name":"app"},"spec":{"template":{"spec":{"containers":[{"name":"app","image":"demo:v1"}]}}}}`)
+	got, err = decodeDeployment("platform", rawMissing)
+	if err != nil {
+		t.Fatalf("decodeDeployment() missing field error = %v", err)
+	}
+	if got.Replicas != 1 {
+		t.Fatalf("Replicas = %d, want default 1", got.Replicas)
+	}
+}
+
 func TestServiceManifestRoundTrip(t *testing.T) {
 	service := Service{
 		Namespace: "platform",
