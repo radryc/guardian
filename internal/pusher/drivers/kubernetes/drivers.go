@@ -472,6 +472,9 @@ func (d *ComputeDriver) desiredComputeHash(ctx context.Context, in registry.Asse
 	if err != nil {
 		return "", err
 	}
+	if atlasManaged(in) {
+		payload.Replicas = nil
+	}
 	return hashWithPayload(computeHash(in, spec, env), payload), nil
 }
 
@@ -535,12 +538,23 @@ func (d *ComputeDriver) Diff(ctx context.Context, in registry.AssetInput) (taskd
 	if err != nil {
 		return taskdomain.DriftReport{}, err
 	}
-	hash := hashWithPayload(computeHash(in, spec, env), payload)
+	managed := atlasManaged(in)
+	hashPayload := payload
+	if managed {
+		hashPayload.Replicas = nil
+	}
+	hash := hashWithPayload(computeHash(in, spec, env), hashPayload)
 	replicas := max(1, driverutil.IntValue(spec.Replicas, 1))
 	if payload.Replicas != nil && *payload.Replicas > 0 {
 		replicas = *payload.Replicas
 	}
-	if !ok || deployment.Hash != hash || deployment.Replicas != replicas {
+	if managed {
+		// Atlas owns live replica scaling; Guardian ignores spec.replicas drift
+		// and only compares the controller-owned spec/hash.
+		if !ok || deployment.Hash != hash {
+			return changedDrift(in.Asset.Name, "kubernetes deployment differs"), nil
+		}
+	} else if !ok || deployment.Hash != hash || deployment.Replicas != replicas {
 		return changedDrift(in.Asset.Name, "kubernetes deployment differs"), nil
 	}
 	if len(spec.Ports) > 0 {
@@ -604,7 +618,26 @@ func (d *ComputeDriver) Apply(ctx context.Context, in registry.AssetInput) (regi
 	if err != nil {
 		return registry.AssetResult{}, err
 	}
-	hash := hashWithPayload(computeHash(in, spec, env), payload)
+	managed := atlasManaged(in)
+	hashPayload := payload
+	if managed {
+		hashPayload.Replicas = nil
+	}
+	hash := hashWithPayload(computeHash(in, spec, env), hashPayload)
+	replicas := max(1, driverutil.IntValue(spec.Replicas, 1))
+	if payload.Replicas != nil && *payload.Replicas > 0 {
+		replicas = *payload.Replicas
+	}
+	if managed {
+		if existing, exists, getErr := d.backend.GetDeployment(ctx, namespace(in), computeDeploymentName(in, spec)); getErr == nil && exists {
+			// Preserve Atlas's live replica count across Guardian reapplies.
+			replicas = existing.Replicas
+		} else if raw, has := in.Labels["atlas.strata.io/bootstrap-replicas"]; has {
+			if n, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && n >= 0 {
+				replicas = n
+			}
+		}
+	}
 	container, err := buildComputeContainer(ctx, in, d.resolver, spec)
 	if err != nil {
 		return registry.AssetResult{}, err
@@ -620,11 +653,20 @@ func (d *ComputeDriver) Apply(ctx context.Context, in registry.AssetInput) (regi
 		Kind:              "Compute",
 		Hash:              hash,
 		Labels:            driverutil.Labels("kubernetes", in, hash),
-		Replicas:          max(1, driverutil.IntValue(spec.Replicas, 1)),
-		ReadyReplicas:     max(1, driverutil.IntValue(spec.Replicas, 1)),
-		AvailableReplicas: max(1, driverutil.IntValue(spec.Replicas, 1)),
+		Replicas:          replicas,
+		ReadyReplicas:     replicas,
+		AvailableReplicas: replicas,
 		Container:         container,
 		HostUsers:         spec.HostUsers,
+		AllowZeroReplicas: managed,
+	}
+	if managed {
+		if deployment.Labels == nil {
+			deployment.Labels = map[string]string{}
+		}
+		for k, v := range in.Labels {
+			deployment.Labels[k] = v
+		}
 	}
 	for key, value := range spec.Labels {
 		if deployment.Labels == nil {
@@ -1615,8 +1657,41 @@ func observabilityEnvOnly(spec *assetdefs.ObservabilitySpec) bool {
 	}
 }
 
+func atlasManaged(in registry.AssetInput) bool {
+	if strings.EqualFold(strings.TrimSpace(in.Labels["atlas.strata.io/managed"]), "true") {
+		return true
+	}
+	if props, ok := in.Asset.Properties["labels"].(map[string]string); ok {
+		return strings.EqualFold(strings.TrimSpace(props["atlas.strata.io/managed"]), "true")
+	}
+	if props, ok := in.Asset.Properties["labels"].(map[string]any); ok {
+		if v, ok := props["atlas.strata.io/managed"].(string); ok {
+			return strings.EqualFold(strings.TrimSpace(v), "true")
+		}
+	}
+	return false
+}
+
 func computeHash(in registry.AssetInput, spec *assetdefs.ComputeSpec, resolvedEnv map[string]string) string {
-	refs := make([]string, 0, len(spec.VolumeMounts)+len(spec.ConfigMounts)+len(spec.SecretMounts)+len(spec.Networks)+len(resolvedEnv))
+	refs := make([]string, 0, len(spec.VolumeMounts)+len(spec.ConfigMounts)+len(spec.SecretMounts)+len(spec.Networks)+len(resolvedEnv)+len(in.Labels))
+	// Atlas-managed workloads ignore spec.replicas in the controller hash so
+	// Atlas's live scale changes never fight Guardian.
+	if atlasManaged(in) {
+		props := make(map[string]any, len(in.Asset.Properties))
+		for k, v := range in.Asset.Properties {
+			props[k] = v
+		}
+		delete(props, "replicas")
+		in.Asset.Properties = props
+		labelKeys := make([]string, 0, len(in.Labels))
+		for k := range in.Labels {
+			labelKeys = append(labelKeys, k)
+		}
+		sort.Strings(labelKeys)
+		for _, k := range labelKeys {
+			refs = append(refs, "label:"+k+"="+in.Labels[k])
+		}
+	}
 	for _, mount := range spec.VolumeMounts {
 		refs = append(refs, mount.Volume)
 	}
@@ -2145,7 +2220,10 @@ func markDeploymentReady(deployment *Deployment) {
 	if deployment == nil {
 		return
 	}
-	if deployment.Replicas < 1 {
+	if deployment.Replicas < 0 {
+		deployment.Replicas = 0
+	}
+	if deployment.Replicas < 1 && !deployment.AllowZeroReplicas {
 		deployment.Replicas = 1
 	}
 	deployment.ReadyReplicas = deployment.Replicas

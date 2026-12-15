@@ -332,6 +332,12 @@ func (e *SDKHelmEngine) renderChart(ctx context.Context, req HelmRenderRequest) 
 	for _, item := range manifests {
 		fmt.Fprintf(&manifest, "---\n# Source: %s\n%s\n", item.Name, item.Content)
 	}
+	manifestText := manifest.String()
+	if req.AtlasManaged {
+		if stripped, stripErr := stripAtlasManagedHelmReplicas(manifestText); stripErr == nil {
+			manifestText = stripped
+		}
+	}
 	crds, err := chartCRDObjects(chrt)
 	if err != nil {
 		return HelmRenderResult{}, chrt, err
@@ -341,8 +347,8 @@ func (e *SDKHelmEngine) renderChart(ctx context.Context, req HelmRenderRequest) 
 		crdNames = append(crdNames, crd.Name)
 	}
 	result := HelmRenderResult{
-		Manifest:     manifest.String(),
-		ManifestHash: helmManifestHash(manifest.String(), crdNames),
+		Manifest:     manifestText,
+		ManifestHash: helmManifestHash(manifestText, crdNames),
 		ChartName:    chrt.Name(),
 		ChartVersion: chartMetadataVersion(chrt),
 		Hooks:        helmHookMetadata(hooks),
@@ -376,6 +382,29 @@ func helmHookMetadata(hooks []*release.Hook) []HelmHook {
 		})
 	}
 	return out
+}
+
+// stripAtlasManagedHelmReplicas removes spec.replicas from workload objects in
+// a Helm-rendered manifest so Guardian's Helm diff/hash ignores Atlas-owned
+// live scaling.
+func stripAtlasManagedHelmReplicas(manifest string) (string, error) {
+	objects, err := parseManifestObjects(manifest)
+	if err != nil {
+		return "", err
+	}
+	var out bytes.Buffer
+	for _, obj := range objects {
+		switch obj.GetKind() {
+		case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController":
+			unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+		}
+		data, err := syaml.Marshal(obj.Object)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&out, "---\n%s\n", data)
+	}
+	return out.String(), nil
 }
 
 func helmManifestHash(manifest string, crdNames []string) string {

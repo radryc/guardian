@@ -17,6 +17,7 @@ import (
 	"github.com/radryc/guardian/internal/compiler/planner"
 	historydomain "github.com/radryc/guardian/internal/domain/history"
 	intentdomain "github.com/radryc/guardian/internal/domain/intent"
+	partitiondomain "github.com/radryc/guardian/internal/domain/partition"
 	releasedomain "github.com/radryc/guardian/internal/domain/release"
 	statedomain "github.com/radryc/guardian/internal/domain/state"
 	taskdomain "github.com/radryc/guardian/internal/domain/task"
@@ -593,14 +594,21 @@ func (r *Reconciler) reconcilePartition(ctx context.Context, partitionName strin
 		existingStates = map[string]*statedomain.IntentState{}
 	}
 
+	atlasPoolSets, unreachablePushers, unreachablePools, err := r.loadAtlasPoolSets(ctx, partitionConfig)
+	if err != nil {
+		return fail(err)
+	}
 	compiled, err := planner.Compile(ctx, planner.CompileInput{
-		PartitionName:    partitionName,
-		ConfigContent:    configContent,
-		IntentContents:   intentContents,
-		IntentVersionIDs: intentVersions,
-		IntentModTimes:   intentModTimes,
-		ConfigVersionID:  configInfo.VersionID,
-		CurrentOutputs:   common.IntentOutputs(existingStates),
+		PartitionName:      partitionName,
+		ConfigContent:      configContent,
+		IntentContents:     intentContents,
+		IntentVersionIDs:   intentVersions,
+		IntentModTimes:     intentModTimes,
+		ConfigVersionID:    configInfo.VersionID,
+		CurrentOutputs:     common.IntentOutputs(existingStates),
+		AtlasPoolSets:      atlasPoolSets,
+		UnreachablePushers: unreachablePushers,
+		UnreachablePools:   unreachablePools,
 	})
 	if err != nil {
 		partitionState := &statedomain.PartitionState{
@@ -708,6 +716,23 @@ func (r *Reconciler) reconcilePartition(ctx context.Context, partitionName strin
 		current.PartitionRevision = compiled.PartitionRevision
 		current.TargetPusher = compiledIntent.Spec.Spec.TargetPusher
 		current.Target = compiledIntent.Spec.Spec.Target
+		current.CapacityPoolSet = compiledIntent.CapacityPoolSet
+		current.CapacityTargets = cloneCapacityTargets(compiledIntent.CapacityTargets)
+		if len(current.CapacityTargets) > 0 {
+			current.Labels = nil
+			for _, target := range current.CapacityTargets {
+				if target.Home {
+					current.Labels = copyStringMap(target.Labels)
+					break
+				}
+			}
+		}
+		if compiledIntent.OutOfSyncPools != nil {
+			current.OutOfSyncPools = map[string]bool{}
+			for pool, ok := range compiledIntent.OutOfSyncPools {
+				current.OutOfSyncPools[pool] = ok
+			}
+		}
 		current.Joins = append([]string(nil), compiledIntent.Spec.Spec.Joins...)
 		current.AssetVersionIDs = copyStringMap(compiledIntent.AssetVersionIDs)
 		current.AssetVersions = copyStringMap(compiledIntent.AssetVersions)
@@ -808,6 +833,48 @@ func (r *Reconciler) reconcilePartition(ctx context.Context, partitionName strin
 				current.Status = statedomain.StatusBlocked
 				msg := err.Error()
 				current.LastError = &msg
+			} else if len(compiledIntent.CapacityTargets) > 0 {
+				reachable := planner.ReachableCapacityTargets(compiledIntent.CapacityTargets)
+				if len(reachable) == 0 {
+					current.Status = statedomain.StatusBlocked
+					msg := "capacity poolSet has no reachable pools"
+					current.LastError = &msg
+				} else {
+					current.CapacityTasks = map[string]statedomain.CapacityTaskState{}
+					for i, target := range reachable {
+						task := next
+						if i > 0 {
+							task = common.BuildTaskFromExisting(next, nextOp)
+							task.PriorOutputs = copyStringMap(next.PriorOutputs)
+						}
+						common.ApplyCapacityTarget(task, target)
+						if i == 0 {
+							current.LastTaskID = task.TaskID
+							current.TargetPusher = task.TargetPusher
+							current.Target = task.Target
+							current.Labels = copyStringMap(task.Labels)
+						}
+						current.CapacityTasks[target.Pool] = statedomain.CapacityTaskState{
+							TaskID:    task.TaskID,
+							Pusher:    task.TargetPusher,
+							Pool:      target.Pool,
+							Status:    string(common.QueuedStatus(current.Status, nextOp)),
+							UpdatedAt: task.CreatedAt,
+						}
+						log.Printf("reconciler: partition=%s intent=%s queued %s capacity task=%s pusher=%s pool=%s%s", partitionName, name, nextOp, task.TaskID, task.TargetPusher, target.Pool, rolloutLogSuffix(specHashChanged))
+						if err := r.dispatcher.QueueTask(ctx, task); err != nil {
+							return fail(err)
+						}
+					}
+					current.Status = common.QueuedStatus(current.Status, nextOp)
+					current.LastError = nil
+					current.Timestamps.LastQueuedAt = next.CreatedAt
+					if nextOp == taskdomain.OpCheck {
+						current.Timestamps.LastCheckAt = next.CreatedAt
+					} else {
+						current.Timestamps.LastDiffAt = next.CreatedAt
+					}
+				}
 			} else {
 				log.Printf("reconciler: partition=%s intent=%s queued %s task=%s pusher=%s%s", partitionName, name, nextOp, next.TaskID, next.TargetPusher, rolloutLogSuffix(specHashChanged))
 				current.Status = common.QueuedStatus(current.Status, nextOp)
@@ -1357,6 +1424,18 @@ func defaultParallelism() int {
 		parallelism = 128
 	}
 	return parallelism
+}
+
+func cloneCapacityTargets(in []partitiondomain.CapacityTarget) []partitiondomain.CapacityTarget {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]partitiondomain.CapacityTarget, len(in))
+	for i := range in {
+		out[i] = in[i]
+		out[i].Labels = copyStringMap(in[i].Labels)
+	}
+	return out
 }
 
 func copyStringMap(in map[string]string) map[string]string {

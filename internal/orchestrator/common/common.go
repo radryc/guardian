@@ -15,7 +15,9 @@ import (
 	"github.com/radryc/guardian/internal/compiler/resolver"
 	assetdomain "github.com/radryc/guardian/internal/domain/asset"
 	intentdomain "github.com/radryc/guardian/internal/domain/intent"
+	partitiondomain "github.com/radryc/guardian/internal/domain/partition"
 	statedomain "github.com/radryc/guardian/internal/domain/state"
+	targetdomain "github.com/radryc/guardian/internal/domain/target"
 	taskdomain "github.com/radryc/guardian/internal/domain/task"
 	"github.com/radryc/guardian/internal/paths"
 	"github.com/radryc/guardian/internal/versioning/revisions"
@@ -150,6 +152,24 @@ func QueuedStatus(current statedomain.IntentStatus, op taskdomain.Operation) sta
 
 func HasActiveTask(ctx context.Context, store guardianapi.ReadStore, intentState *statedomain.IntentState) (bool, error) {
 	if intentState == nil {
+		return false, nil
+	}
+	for _, ct := range intentState.CapacityTasks {
+		if ct.TaskID == "" || ct.Pusher == "" {
+			continue
+		}
+		if exists, err := pathExists(ctx, store, paths.QueueTask(ct.Pusher, ct.TaskID)); err != nil {
+			return false, err
+		} else if exists {
+			return true, nil
+		}
+		if exists, err := pathExists(ctx, store, paths.QueueResult(ct.Pusher, ct.TaskID)); err != nil {
+			return false, err
+		} else if exists {
+			return true, nil
+		}
+	}
+	if len(intentState.CapacityTasks) > 0 {
 		return false, nil
 	}
 	if intentState.LastTaskID == "" {
@@ -338,6 +358,30 @@ func BuildTaskFromExisting(current *taskdomain.Task, op taskdomain.Operation) *t
 	next.PriorOutputs = copyStringMap(current.PriorOutputs)
 	next.Assets = cloneAssets(current.Assets)
 	return &next
+}
+
+// ApplyCapacityTarget stamps a task with one resolved Atlas CapacityPool target.
+func ApplyCapacityTarget(task *taskdomain.Task, target partitiondomain.CapacityTarget) *taskdomain.Task {
+	if task == nil {
+		return nil
+	}
+	task.TargetPusher = target.PusherRef
+	task.Target = targetdomain.Placement{
+		Cluster:   target.ClusterName,
+		Namespace: task.Target.Namespace,
+		Region:    target.Region,
+	}
+	task.CapacityPoolSet = target.PoolSet
+	task.CapacityPool = target.Pool
+	task.ReleaseHash = target.ReleaseHash
+	task.Labels = map[string]string{}
+	for k, v := range target.Labels {
+		task.Labels[k] = v
+	}
+	if task.Labels["guardian.strata.io/release-hash"] == "" && target.ReleaseHash != "" {
+		task.Labels["guardian.strata.io/release-hash"] = target.ReleaseHash
+	}
+	return task
 }
 
 func cloneAssets(in []taskdomain.AbstractAsset) []taskdomain.AbstractAsset {

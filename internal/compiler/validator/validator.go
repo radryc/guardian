@@ -82,6 +82,54 @@ func ValidatePartition(p *partitiondomain.Partition) error {
 			return fmt.Errorf("invalid quota: %w", err)
 		}
 	}
+	if err := validateCapacityBinding(p); err != nil {
+		return err
+	}
+	return nil
+}
+
+func atlasPoolsEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GUARDIAN_ATLAS_POOLS_ENABLED"))) {
+	case "1", "true", "yes", "on", "enabled":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateCapacityBinding(p *partitiondomain.Partition) error {
+	binding := p.Spec.Defaults.Capacity
+	if binding == nil {
+		return nil
+	}
+	if !atlasPoolsEnabled() {
+		return fmt.Errorf("defaults.capacity requires GUARDIAN_ATLAS_POOLS_ENABLED=true")
+	}
+	if strings.TrimSpace(binding.PoolSet) == "" {
+		return fmt.Errorf("defaults.capacity.poolSet is required")
+	}
+	if binding.MinWarmPerSpillPool != nil && *binding.MinWarmPerSpillPool < 0 {
+		return fmt.Errorf("defaults.capacity.minWarmPerSpillPool must be non-negative")
+	}
+	if binding.MaxHourlySpendUSD < 0 {
+		return fmt.Errorf("defaults.capacity.maxHourlySpendUsd must be non-negative")
+	}
+	if binding.Strategy != "" && binding.Strategy != "locality-first-waterfall" {
+		return fmt.Errorf("invalid defaults.capacity.strategy %q", binding.Strategy)
+	}
+	if binding.VersionSkewPolicy != "" && binding.VersionSkewPolicy != "strict" && binding.VersionSkewPolicy != "allow-previous" {
+		return fmt.Errorf("invalid defaults.capacity.versionSkewPolicy %q", binding.VersionSkewPolicy)
+	}
+	if strings.TrimSpace(p.Spec.Defaults.TargetPusher) != "" {
+		// A static targetPusher conflicts with poolSet fan-out unless the
+		// partition explicitly asks for an override (for migration/testing).
+		allow := strings.EqualFold(p.Metadata.Labels["atlas.strata.io/allow-capacity-override"], "true") ||
+			strings.EqualFold(p.Spec.Labels["atlas.strata.io/allow-capacity-override"], "true") ||
+			strings.EqualFold(p.Metadata.Labels["guardian.strata.io/allow-capacity-override"], "true")
+		if !allow {
+			return fmt.Errorf("defaults.capacity.poolSet conflicts with defaults.targetPusher; set atlas.strata.io/allow-capacity-override=true to override")
+		}
+	}
 	return nil
 }
 

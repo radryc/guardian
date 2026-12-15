@@ -43,10 +43,14 @@ type AssetInput struct {
 	AssetVersions map[string]string
 	// Outputs is the intent's prior output snapshot, captured when the task was
 	// created. Drivers read it instead of loading live runtime state.
-	Outputs  map[string]string
-	Target   targetdomain.Placement
-	Store    guardianapi.ReadStore
-	WorkerID string
+	Outputs         map[string]string
+	Target          targetdomain.Placement
+	Labels          map[string]string
+	CapacityPoolSet string
+	CapacityPool    string
+	ReleaseHash     string
+	Store           guardianapi.ReadStore
+	WorkerID        string
 }
 
 type AssetResult struct {
