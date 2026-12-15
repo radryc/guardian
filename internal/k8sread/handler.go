@@ -48,6 +48,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case path == "/v1/k8s/observed/stacks":
 		writeJSON(w, http.StatusOK, map[string]any{"stacks": h.filteredStacks(r)})
+	case path == "/v1/k8s/cluster":
+		if h.Service == nil {
+			writeError(w, http.StatusServiceUnavailable, "cluster inventory is unavailable")
+			return
+		}
+		info := h.Service.ClusterSnapshot()
+		if info == nil {
+			writeError(w, http.StatusServiceUnavailable, "cluster inventory is unavailable")
+			return
+		}
+		if info.Cluster == "" {
+			info.Cluster = h.Cluster
+		}
+		if info.Provider == "" {
+			info.Provider = "kubernetes"
+		}
+		writeJSON(w, http.StatusOK, info)
 	case strings.HasPrefix(path, "/v1/k8s/observed/stacks/"):
 		h.handleStack(w, r, strings.TrimPrefix(path, "/v1/k8s/observed/stacks/"))
 	default:

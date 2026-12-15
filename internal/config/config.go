@@ -161,6 +161,11 @@ type GuardianConfig struct {
 	RolloutLeaseName string `yaml:"rolloutLeaseName"`
 	// RolloutDoctorQueryURL is the Doctor query API used by the analyzer.
 	RolloutDoctorQueryURL string `yaml:"rolloutDoctorQueryURL"`
+	// FlagsServiceURL is the read-only strata-flags API used by the Guardian
+	// UI and the Agent flags proxy for displaying and evaluating flags.
+	FlagsServiceURL string `yaml:"flagsServiceURL"`
+	// FlagsTenant scopes flag reads (defaults to "default").
+	FlagsTenant string `yaml:"flagsTenant"`
 }
 
 type ComplianceConfig struct {
@@ -252,6 +257,7 @@ func Default() *Config {
 			RolloutInterval:      "15s",
 			RolloutLease:         true,
 			RolloutLeaseName:     "guardian-rollout",
+			FlagsTenant:          "default",
 		},
 		Compliance: ComplianceConfig{},
 		Pushers: []PusherConfig{{

@@ -172,6 +172,7 @@
         <button class="tab-button active" data-tab-target="overviewPanel">Summary</button>
         <button class="tab-button" data-tab-target="topologyPanel">Topology</button>
         <button class="tab-button" data-tab-target="rolloutsPanel">Rollouts</button>
+        <button class="tab-button" data-tab-target="flagsPanel">Flags</button>
         <button class="tab-button" data-tab-target="historyPanel">History</button>
       </div>
 
@@ -341,6 +342,20 @@
             </div>
           </div>
           <div id="rolloutsTimeline" class="text-sm text-text-muted">Loading rollouts…</div>
+        </article>
+      </section>
+
+      <!-- Feature flags panel -->
+      <section id="flagsPanel" class="panel hidden px-6 py-5">
+        <article class="card">
+          <div class="card-header">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 class="card-title">Feature flags</h2>
+              <span class="pill" id="flagsCount">0</span>
+            </div>
+            <p class="muted text-[13px]">Service-owned flags and deploy-independent kill switches for the selected partition.</p>
+          </div>
+          <div id="flagsList" class="text-sm text-text-muted">Select a partition to inspect feature flags.</div>
         </article>
       </section>
 

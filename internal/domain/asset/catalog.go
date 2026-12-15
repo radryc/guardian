@@ -16,6 +16,9 @@ const (
 	TypeObservability = "Observability"
 	TypeProbe         = "Probe"
 	TypeK8sResource   = "K8sResource"
+	TypeHelmRelease   = "HelmRelease"
+	TypeKustomizeApp  = "KustomizeApp"
+	TypeCluster       = "Cluster"
 	// TypeAWSResource is an internal asset type for AWS resources that have no
 	// curated Guardian template yet. It is rendered by the fallback
 	// `aws.fallback.cfn-resource` template with a raw CloudFormation type.
@@ -46,5 +49,8 @@ func KnownTypes() []string {
 		TypeObservability,
 		TypeProbe,
 		TypeK8sResource,
+		TypeHelmRelease,
+		TypeKustomizeApp,
+		TypeCluster,
 	}
 }

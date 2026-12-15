@@ -39,6 +39,7 @@ type Config struct {
 	HTTPPaths     []string
 	TCPPorts      []int
 	OTLPEndpoint  string
+	OTLPToken     string
 	Store         guardianapi.Store
 	Resolver      secrets.Resolver
 	// ExternalTargets lets a storeless pusher (for example --observed-only)
@@ -181,6 +182,7 @@ func ConfigFromEnv() Config {
 		HTTPPaths:         envList("GUARDIAN_PROBE_HTTP_PATHS", []string{"/healthz", "/health", "/ready", "/livez", "/"}),
 		TCPPorts:          envIntList("GUARDIAN_PROBE_TCP_PORTS", []int{80, 443, 8080}),
 		OTLPEndpoint:      strings.TrimSpace(os.Getenv("GUARDIAN_OTEL_HTTP_ENDPOINT")),
+		OTLPToken:         strings.TrimSpace(os.Getenv("GUARDIAN_OTEL_HTTP_TOKEN")),
 	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = 30 * time.Second

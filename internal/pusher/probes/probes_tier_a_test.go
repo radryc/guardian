@@ -540,14 +540,14 @@ func TestSortHelpersTierA(t *testing.T) {
 
 func TestTelemetryHelpersTierA(t *testing.T) {
 	cases := map[string]string{
-		"":                               "",
-		"http://collector:4317":          "http://collector:4318",
-		"https://collector:4317":         "https://collector:4318",
-		"http://collector:9999/":         "http://collector:9999",
-		"collector:4317":                 "http://collector:4318",
-		"collector":                      "http://collector:4318",
-		"http://%zz":                     "",
-		"http://[::1]:4317":              "http://[::1]:4318",
+		"":                                "",
+		"http://collector:4317":           "http://collector:4318",
+		"https://collector:4317":          "https://collector:4318",
+		"http://collector:9999/":          "http://collector:9999",
+		"collector:4317":                  "http://collector:4318",
+		"collector":                       "http://collector:4318",
+		"http://%zz":                      "",
+		"http://[::1]:4317":               "http://[::1]:4318",
 		"https://collector.example/path/": "https://collector.example/path",
 	}
 	for input, want := range cases {
@@ -591,7 +591,7 @@ func TestOTELSendPathsTierA(t *testing.T) {
 	if err := (*otelExporter)(nil).send(context.Background(), "/v1/metrics", map[string]any{}); err != nil {
 		t.Fatalf("nil exporter send = %v", err)
 	}
-	if err := newOTELExporter("").send(context.Background(), "/v1/metrics", map[string]any{}); err != nil {
+	if err := newOTELExporter("", "").send(context.Background(), "/v1/metrics", map[string]any{}); err != nil {
 		t.Fatalf("empty endpoint send = %v", err)
 	}
 	exporter := &otelExporter{endpoint: "http://127.0.0.1:1", client: &http.Client{Timeout: 200 * time.Millisecond}}
@@ -609,6 +609,25 @@ func TestOTELSendPathsTierA(t *testing.T) {
 	exporter = &otelExporter{endpoint: server.URL, client: server.Client()}
 	if err := exporter.send(context.Background(), "/v1/logs", map[string]any{}); err == nil {
 		t.Fatal("5xx should error")
+	}
+}
+
+func TestOTELExporterBearerToken(t *testing.T) {
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	exporter := newOTELExporter(server.URL, "ingest-secret")
+	if exporter.token != "ingest-secret" {
+		t.Fatalf("token = %q", exporter.token)
+	}
+	if err := exporter.send(context.Background(), "/v1/metrics", map[string]any{}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if gotAuth != "Bearer ingest-secret" {
+		t.Fatalf("Authorization = %q, want Bearer ingest-secret", gotAuth)
 	}
 }
 
@@ -823,4 +842,3 @@ func TestHTTPClientConcurrencyTierA(t *testing.T) {
 		}
 	}
 }
-

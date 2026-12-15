@@ -2690,3 +2690,68 @@ h1, h2, h3 { color: var(--strata-text); }
 
 .app-tile-rollout, .partition-list-rollout { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .partition-list-rollout { color: var(--ui-faint); font-size: 9.5px; }
+
+/* ── Rollout SLO gate ─────────────────────────────── */
+.rollout-gate-config { margin-top: 2px; }
+.rollout-gate-box {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--ui-border);
+  border-left-width: 3px;
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--ui-panel) 70%, transparent);
+  font-size: 10.5px;
+  color: var(--ui-muted);
+}
+.rollout-gate-box.rollout-gate-proceed { border-left-color: var(--strata-healthy); }
+.rollout-gate-box.rollout-gate-pause,
+.rollout-gate-box.rollout-gate-hold { border-left-color: var(--strata-warning); }
+.rollout-gate-box.rollout-gate-abort { border-left-color: var(--strata-critical); }
+.rollout-gate-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rollout-gate-badge {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  font-size: 9.5px;
+  color: var(--ui-text);
+}
+.rollout-gate-box.rollout-gate-proceed .rollout-gate-badge { color: var(--strata-healthy); }
+.rollout-gate-box.rollout-gate-pause .rollout-gate-badge,
+.rollout-gate-box.rollout-gate-hold .rollout-gate-badge { color: var(--strata-warning); }
+.rollout-gate-box.rollout-gate-abort .rollout-gate-badge { color: var(--strata-critical); }
+.rollout-gate-time { color: var(--ui-faint); font-size: 9.5px; }
+.rollout-gate-message { color: var(--ui-text); font-size: 10.5px; line-height: 1.45; }
+.rollout-gate-pending { border-left-color: var(--ui-border); font-size: 10px; color: var(--ui-faint); }
+.rollout-gate-history summary { cursor: pointer; color: var(--ui-faint); font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+.rollout-gate-history-list { display: grid; gap: 3px; margin-top: 5px; }
+.rollout-gate-history-row { display: grid; grid-template-columns: 48px 72px minmax(0, 1fr) auto; gap: 6px; align-items: baseline; }
+.rollout-gate-history-action { font-weight: 700; color: var(--ui-muted); text-transform: uppercase; font-size: 9px; }
+.rollout-gate-history-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── Feature flags ───────────────────────────────── */
+.flags-list { display: grid; gap: 8px; }
+.flags-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ui-faint); font-size: 10.5px; }
+.flags-meta code { color: var(--ui-muted); }
+.flag-card {
+  border: 1px solid var(--ui-border);
+  border-left: 3px solid var(--ui-accent, var(--strata-pending));
+  border-radius: 8px;
+  background: var(--ui-bg);
+  padding: 11px 12px;
+  display: grid;
+  gap: 7px;
+}
+.flag-card-killed { border-left-color: var(--strata-critical); }
+.flag-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.flag-card-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.flag-key { font-weight: 700; font-size: 12px; color: var(--ui-text); }
+.flag-description { color: var(--ui-muted); font-size: 11px; }
+.flag-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.flag-variants { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 10px; color: var(--ui-faint); }
+.flag-variant { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border: 1px solid var(--ui-border); border-radius: 5px; background: var(--ui-panel); }
+.flag-variant code { color: var(--ui-muted); }
+.flag-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--ui-faint); font-size: 10px; }
+.flag-targeting { display: grid; gap: 3px; padding-top: 6px; border-top: 1px solid var(--ui-border); }
+.flag-rule { font-size: 10px; color: var(--ui-muted); }
+.flag-rule code { color: var(--ui-text-secondary); }

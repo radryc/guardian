@@ -50,8 +50,10 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
 	-ldflags "-s -w -X github.com/radryc/guardian/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/radryc/guardian/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/radryc/guardian/internal/buildinfo.BuildTime=${BUILD_TIME}" \
 	-o /out/guardian-runbook ./cmd/guardian-runbook
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS=-trimpath go build \
+	-ldflags "-s -w" -o /out/strata-flags ./cmd/strata-flags
 
-FROM alpine:3.21
+FROM alpine:3.21 AS guardiand
 
 ARG BUILD_VERSION=dev
 ARG BUILD_COMMIT=unknown
@@ -74,6 +76,7 @@ LABEL org.opencontainers.image.created=${BUILD_TIME}
 
 COPY --from=build /out/guardiand /usr/local/bin/guardiand
 COPY --from=build /out/audit-anchor /usr/local/bin/audit-anchor
+COPY --from=build /out/strata-flags /usr/local/bin/strata-flags
 COPY docker/entrypoint.sh /usr/local/bin/guardian-entrypoint
 
 RUN chmod +x /usr/local/bin/guardian-entrypoint
@@ -117,3 +120,20 @@ COPY --from=build /out/guardianctl /usr/local/bin/guardianctl
 
 USER guardian
 ENTRYPOINT ["guardian-runbook"]
+
+# Feature flag service (P1-11). Definitions live under /data/.flags in the
+# local/MonoFS-compatible YAML layout with a hash-chained audit log.
+FROM alpine:3.21 AS flags
+
+RUN apk add --no-cache ca-certificates && \
+    addgroup -S flags && adduser -S -G flags flags && \
+    mkdir -p /data && chown flags:flags /data
+
+COPY --from=build /out/strata-flags /usr/local/bin/strata-flags
+
+USER flags
+VOLUME ["/data"]
+ENV STRATA_FLAGS_LISTEN=:8089
+ENV STRATA_FLAGS_STORE_DIR=/data
+EXPOSE 8089
+ENTRYPOINT ["/usr/local/bin/strata-flags"]

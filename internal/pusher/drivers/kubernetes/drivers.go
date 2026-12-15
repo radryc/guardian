@@ -41,7 +41,40 @@ type SQLDatabaseDriver struct {
 type ObservabilityDriver struct{ baseDriver }
 type K8sResourceDriver struct{ baseDriver }
 
+// DriverOptions controls optional Kubernetes drivers. Both default off so
+// existing K8sResource behavior is unchanged until explicitly enabled.
+type DriverOptions struct {
+	Helm             HelmEngine
+	HelmEnabled      bool
+	KustomizeEnabled bool
+}
+
+func envDriverEnabled(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on", "enabled":
+		return true
+	default:
+		return false
+	}
+}
+
+// OptionsFromEnv reads HELM_DRIVER=off|on and KUSTOMIZE_DRIVER=off|on.
+func OptionsFromEnv() DriverOptions {
+	return DriverOptions{
+		HelmEnabled:      envDriverEnabled("HELM_DRIVER"),
+		KustomizeEnabled: envDriverEnabled("KUSTOMIZE_DRIVER"),
+	}
+}
+
+type helmEngineProvider interface {
+	HelmEngine() (HelmEngine, error)
+}
+
 func Register(reg *registry.Registry, backend BackendAPI, resolver secrets.Resolver) error {
+	return RegisterWithOptions(reg, backend, resolver, OptionsFromEnv())
+}
+
+func RegisterWithOptions(reg *registry.Registry, backend BackendAPI, resolver secrets.Resolver, opts DriverOptions) error {
 	if reg == nil {
 		return errors.New("kubernetesdriver: registry is required")
 	}
@@ -51,7 +84,17 @@ func Register(reg *registry.Registry, backend BackendAPI, resolver secrets.Resol
 	if resolver == nil {
 		resolver = secrets.NoopResolver{}
 	}
+	if opts.HelmEnabled && opts.Helm == nil {
+		if provider, ok := backend.(helmEngineProvider); ok {
+			engine, err := provider.HelmEngine()
+			if err != nil {
+				return fmt.Errorf("kubernetesdriver: initialize helm engine: %w", err)
+			}
+			opts.Helm = engine
+		}
+	}
 	base := baseDriver{backend: backend, resolver: resolver}
+	admission, _ := backend.(AdmissionChecker)
 	reg.Register(&VolumeDriver{base})
 	reg.Register(&ConfigDriver{base})
 	reg.Register(&SecretDriver{base})
@@ -64,6 +107,9 @@ func Register(reg *registry.Registry, backend BackendAPI, resolver secrets.Resol
 	reg.Register(&SQLDatabaseDriver{baseDriver: base, typeName: "SQLDatabase"})
 	reg.Register(&ObservabilityDriver{base})
 	reg.Register(&K8sResourceDriver{base})
+	reg.Register(&HelmReleaseDriver{engine: opts.Helm, enabled: opts.HelmEnabled, admission: admission})
+	reg.Register(&KustomizeAppDriver{baseDriver: base, enabled: opts.KustomizeEnabled, admission: admission})
+	reg.Register(&ClusterDriver{base})
 	reg.Register(&NetworkDriver{base})
 	reg.Register(probepkg.New())
 	return nil

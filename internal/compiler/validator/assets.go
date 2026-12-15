@@ -164,5 +164,24 @@ func validateRollout(asset intentdomain.AssetSpec) error {
 			return fmt.Errorf("asset %q rollout.traffic.controller is required", asset.Name)
 		}
 	}
+	if raw, ok := asset.Rollout["analysis"]; ok && raw != nil {
+		analysis, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("asset %q rollout.analysis must be a mapping", asset.Name)
+		}
+		if gateRaw, ok := analysis["sloGate"]; ok && gateRaw != nil {
+			gate, ok := gateRaw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("asset %q rollout.analysis.sloGate must be a mapping", asset.Name)
+			}
+			mode, _ := gate["mode"].(string)
+			mode = strings.ToLower(strings.TrimSpace(mode))
+			switch mode {
+			case "", "observe", "enforce":
+			default:
+				return fmt.Errorf("asset %q rollout.analysis.sloGate.mode %q must be observe or enforce", asset.Name, mode)
+			}
+		}
+	}
 	return nil
 }

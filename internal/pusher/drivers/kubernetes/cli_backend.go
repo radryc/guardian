@@ -32,6 +32,16 @@ func NewCLIBackend(kubectlBinary, kubeconfig, contextName string) (*CLIBackend, 
 	return &CLIBackend{kubectl: resolved, kubeconfig: kubeconfig, contextName: contextName}, nil
 }
 
+// HelmEngine builds a Helm Go SDK engine using the backend's kubeconfig and
+// context. Helm operations never shell out to kubectl.
+func (b *CLIBackend) HelmEngine() (HelmEngine, error) {
+	cfg, err := loadRESTConfig(b.kubeconfig, b.contextName)
+	if err != nil {
+		return nil, fmt.Errorf("load kubernetes config for helm: %w", err)
+	}
+	return NewSDKHelmEngine(cfg)
+}
+
 func (b *CLIBackend) UpsertConfigMap(ctx context.Context, cm ConfigMap) error {
 	if err := b.ensureNamespace(ctx, cm.Namespace); err != nil {
 		return err

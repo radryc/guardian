@@ -149,6 +149,17 @@ func ParseSpec(partition, intent, asset string, cfg map[string]any, workload Wor
 				})
 			}
 		}
+		if gateCfg := mapValue(analysisCfg, "sloGate"); gateCfg != nil {
+			mode := strings.ToLower(strings.TrimSpace(stringValue(gateCfg, "mode")))
+			if mode == "" {
+				mode = "observe"
+			}
+			spec.Analysis.SLOGate = &SLOGatePolicy{
+				SLOID:      strings.TrimSpace(stringValue(gateCfg, "sloId")),
+				Mode:       mode,
+				RequireSLO: boolValue(gateCfg, "requireSLO"),
+			}
+		}
 	}
 	return spec, nil
 }

@@ -115,7 +115,9 @@ func decodeDeployment(namespace string, raw []byte) (Deployment, error) {
 		container.ImagePullPolicy = payload.Spec.Template.Spec.Containers[0].ImagePullPolicy
 	}
 	replicas := 1
-	if payload.Spec.Replicas != nil && *payload.Spec.Replicas > 0 {
+	if payload.Spec.Replicas != nil {
+		// Preserve an explicit 0 so scaling a Guardian-owned Deployment to zero
+		// is observed as drift instead of being normalized back to 1.
 		replicas = *payload.Spec.Replicas
 	}
 	hash := payload.Metadata.Annotations[fullHashAnnotation]

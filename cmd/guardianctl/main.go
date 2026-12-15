@@ -700,6 +700,7 @@ func registerCommands(store guardianapi.Store, printer *output.Printer) *command
 	reg.Register("rollout", "pause", rolloutActionCommand("pause")(printer))
 	reg.Register("rollout", "resume", rolloutActionCommand("resume")(printer))
 	reg.Register("rollout", "delete", rolloutDeleteCommand(printer))
+	reg.Register("helm", "adopt-preview", storeCommand(helmAdoptPreviewCommand(store, printer)))
 	reg.Register("rollout", "weights", rolloutWeightsCommand(printer))
 	reg.Register("rollout", "switch", rolloutSwitchCommand(printer))
 	reg.Register("rollout", "header", rolloutHeaderCommand(printer))

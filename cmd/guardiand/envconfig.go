@@ -125,6 +125,21 @@ func applyGuardianEnvConfig(cfg *config.Config) {
 	if value := strings.TrimSpace(os.Getenv("GUARDIAN_ROLLOUT_DOCTOR_QUERY_URL")); value != "" {
 		cfg.Guardian.RolloutDoctorQueryURL = value
 	}
+	if value := firstGuardianEnv("GUARDIAN_FLAGS_SERVICE_URL", "STRATA_FLAGS_URL"); value != "" {
+		cfg.Guardian.FlagsServiceURL = value
+	}
+	if value := firstGuardianEnv("GUARDIAN_FLAGS_TENANT", "STRATA_FLAGS_TENANT"); value != "" {
+		cfg.Guardian.FlagsTenant = value
+	}
+}
+
+func firstGuardianEnv(keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // parseGuardianPushers parses "name:queueDir,name2:queueDir2". Entries without

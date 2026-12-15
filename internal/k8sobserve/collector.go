@@ -18,18 +18,24 @@ type ResourceLister interface {
 
 // Service maintains a cached, immutable inventory per partition/intent.
 type Service struct {
-	Lister   ResourceLister
-	Cluster  string
-	Interval time.Duration
+	Lister        ResourceLister
+	ClusterLister ClusterInfoLister
+	Cluster       string
+	Interval      time.Duration
 
 	mu          sync.RWMutex
 	stacks      []Inventory
+	clusterInfo *ClusterInfo
 	lastRefresh time.Time
 }
 
 // NewService builds an inventory service.
 func NewService(lister ResourceLister, cluster string) *Service {
-	return &Service{Lister: lister, Cluster: cluster, Interval: 30 * time.Second}
+	service := &Service{Lister: lister, Cluster: cluster, Interval: 30 * time.Second}
+	if clusterLister, ok := lister.(ClusterInfoLister); ok {
+		service.ClusterLister = clusterLister
+	}
+	return service
 }
 
 // Run refreshes the cache until the context is cancelled.
@@ -68,11 +74,47 @@ func (s *Service) Refresh(ctx context.Context) ([]Inventory, error) {
 		return nil, err
 	}
 	stacks := Group(resources, s.Cluster)
+	var clusterInfo *ClusterInfo
+	if s.ClusterLister != nil {
+		if info, infoErr := s.ClusterLister.ClusterInfo(ctx); infoErr == nil && info != nil {
+			if info.Provider == "" {
+				info.Provider = "kubernetes"
+			}
+			if info.Cluster == "" {
+				info.Cluster = s.Cluster
+			}
+			if info.ObservedAt.IsZero() {
+				info.ObservedAt = time.Now().UTC()
+			}
+			clusterInfo = info
+		} else if infoErr != nil && ctx.Err() == nil {
+			log.Printf("[k8sobserve] cluster info refresh: %v", infoErr)
+		}
+	}
 	s.mu.Lock()
 	s.stacks = stacks
+	if clusterInfo != nil {
+		s.clusterInfo = clusterInfo
+	}
 	s.lastRefresh = time.Now().UTC()
 	s.mu.Unlock()
 	return stacks, nil
+}
+
+// ClusterSnapshot returns the cached cluster version/node inventory, if any.
+func (s *Service) ClusterSnapshot() *ClusterInfo {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.clusterInfo == nil {
+		return nil
+	}
+	copied := *s.clusterInfo
+	copied.Nodes = append([]ClusterNode(nil), s.clusterInfo.Nodes...)
+	copied.SkewedNodes = append([]string(nil), s.clusterInfo.SkewedNodes...)
+	return &copied
 }
 
 // List returns the cached inventories.

@@ -483,6 +483,10 @@ func main() {
 			EnableHSTS:              enableHSTS,
 			AuditEmitter:            uiAudit,
 			DisplayProfiles:         displayProfiles,
+			FlagsServiceURL:         cfg.Guardian.FlagsServiceURL,
+			FlagsServiceToken:       strings.TrimSpace(os.Getenv("STRATA_FLAGS_TOKEN")),
+			FlagsTenant:             cfg.Guardian.FlagsTenant,
+			FeatureFlagsEnabled:     featureFlagsEnabled(),
 			// Auto-deploy is on by default; guardian.autoDeployOnIngest=false
 			// keeps merges manual.
 			DisableAutoDeployOnIngest: !cfg.Guardian.AutoDeployOnIngest,

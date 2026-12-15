@@ -33,7 +33,7 @@ type Runner struct {
 func New(cfg Config) *Runner {
 	return &Runner{
 		cfg:             cfg,
-		otel:            newOTELExporter(cfg.OTLPEndpoint),
+		otel:            newOTELExporter(cfg.OTLPEndpoint, cfg.OTLPToken),
 		lastRun:         map[string]time.Time{},
 		previous:        map[string]Result{},
 		history:         map[string][]Result{},

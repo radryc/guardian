@@ -32,6 +32,7 @@ type ClientBackend struct {
 	client       dynamic.Interface
 	mapper       *restmapper.DeferredDiscoveryRESTMapper
 	fieldManager string
+	restConfig   *rest.Config
 }
 
 var _ BackendAPI = (*ClientBackend)(nil)
@@ -69,7 +70,17 @@ func NewClientBackend(kubeconfig, contextName string) (*ClientBackend, error) {
 		client:       client,
 		mapper:       restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(discoveryClient)),
 		fieldManager: "guardian",
+		restConfig:   rest.CopyConfig(cfg),
 	}, nil
+}
+
+// HelmEngine builds a Helm Go SDK engine using the same cluster credentials as
+// the client backend.
+func (c *ClientBackend) HelmEngine() (HelmEngine, error) {
+	if c == nil || c.restConfig == nil {
+		return nil, fmt.Errorf("client backend rest config is unavailable")
+	}
+	return NewSDKHelmEngine(c.restConfig)
 }
 
 // NewDynamicClient builds a dynamic client using the same kubeconfig/context
