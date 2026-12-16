@@ -7,6 +7,9 @@
   <link rel="icon" type="image/png" href="/guardian.png" />
   <script type="module" crossorigin src="/app.js"></script>
   <link rel="stylesheet" crossorigin href="/app.css">
+  <style>
+    [data-theme="daylight"] { --strata-text-tertiary: #475569; --strata-text-disabled: #6b7280; }
+  </style>
 </head>
 <body class="bg-bg-base text-text-primary font-sans antialiased">
   <a class="s-skip-link" href="#mainContent">Skip to content</a>
@@ -106,7 +109,7 @@
       <section id="sidebarPartitionSection" class="flex-1 min-h-0 overflow-y-auto px-2.5 pb-4">
         <div class="px-0.5 mb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-text-muted" data-display-key="partition">Partitions</div>
         <div class="flex gap-1.5 mb-2">
-          <input id="partitionSearch" class="search-input flex-1" type="search" placeholder="Search partitions" />
+          <input id="partitionSearch" class="search-input flex-1" type="search" placeholder="Search" aria-label="Search partitions" />
           <button id="createPartitionButton" class="btn-ghost">New</button>
         </div>
         <div id="partitionList" class="grid gap-1 loading-state text-sm text-text-muted">Loading partitions…</div>
@@ -566,7 +569,7 @@
           <div class="builder-body">
             <aside class="builder-palette">
               <div class="builder-palette-head">
-                <input id="builderPaletteSearch" class="search-input w-full" type="search" placeholder="Search asset types…">
+                <input id="builderPaletteSearch" class="search-input w-full" type="search" placeholder="Search assets">
                 <p class="builder-palette-hint">Drag onto a lane, or click to add to the last lane.</p>
               </div>
               <div id="builderPaletteList" class="builder-palette-list"></div>
