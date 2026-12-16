@@ -19,6 +19,7 @@ import (
 )
 
 func TestKubernetesDriversApplyDiffDestroy(t *testing.T) {
+	t.Setenv("GUARDIAN_ALLOW_UNSAFE_WORKLOADS", "true")
 	ctx := context.Background()
 	store := memory.New()
 	backend := NewBackend()
@@ -613,6 +614,7 @@ func TestKubernetesComputeRolloutDefersImageToController(t *testing.T) {
 }
 
 func TestKubernetesComputePayloadOverridesAndDrift(t *testing.T) {
+	t.Setenv("GUARDIAN_ALLOW_UNSAFE_WORKLOADS", "true")
 	ctx := context.Background()
 	store := memory.New()
 	backend := NewBackend()

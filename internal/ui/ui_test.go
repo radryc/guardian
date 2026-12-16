@@ -83,7 +83,7 @@ func TestPartitionDetailIncludesAssignments(t *testing.T) {
 	reg := registry.New(store)
 	if err := reg.PutPusher(context.Background(), &registry.Pusher{
 		Name: "aws-111111111111", Account: "111111111111", Region: "us-east-1",
-		ObservedAPIURL: "http://127.0.0.1:19090",
+		ObservedAPIURL: "http://guardian-awsread:19090",
 	}); err != nil {
 		t.Fatalf("PutPusher: %v", err)
 	}

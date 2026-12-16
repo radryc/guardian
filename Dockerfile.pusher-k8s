@@ -24,6 +24,7 @@ RUN GOBIN=/usr/local/bin go install go.opentelemetry.io/otelc/tool/cmd/otelc@${O
 COPY cmd ./cmd
 COPY internal ./internal
 COPY pkg ./pkg
+COPY flags ./flags
 COPY --from=monofs . /src/monofs
 COPY --from=kvs . /src/kvs
 

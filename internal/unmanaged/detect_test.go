@@ -472,7 +472,7 @@ func newUnmanagedTestServiceWithPublisher(t *testing.T, stacks []awsobserve.Stac
 // newObservedServer serves the pusher read API surface used by the service.
 func newObservedServer(t *testing.T, stacks []awsobserve.StackState) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newPrivateHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v1/aws/observed/stacks":
 			_ = json.NewEncoder(w).Encode(map[string]any{"stacks": stacks})

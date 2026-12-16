@@ -625,13 +625,16 @@ func (d *ComputeDriver) Apply(ctx context.Context, in registry.AssetInput) (regi
 		return registry.AssetResult{}, err
 	}
 	if !driverutil.AutoInstrumentDisabled(spec.Labels) {
-		env = driverutil.ApplyObservabilityEnv(env, in, "docker", "otel-collector:4317")
+		env = driverutil.ApplyObservabilityEnv(env, in, "docker", "http://otel-collector:4317")
 	}
 	desired := computeContainerNames(in, spec)
 	var primary Container
 	for idx, name := range desired {
 		container, err := buildComputeContainer(ctx, in, spec, name, idx, hash, network, env, payload)
 		if err != nil {
+			return registry.AssetResult{}, err
+		}
+		if err := validateDockerWorkload(spec, container); err != nil {
 			return registry.AssetResult{}, err
 		}
 		d.applyContainerDefaults(&container)
@@ -1086,7 +1089,7 @@ func (d *ObservabilityDriver) Apply(ctx context.Context, in registry.AssetInput)
 	if observabilityEnvOnly(spec) {
 		endpoint := strings.TrimSpace(spec.Endpoint)
 		if endpoint == "" {
-			endpoint = "otel-collector:4317"
+			endpoint = "http://otel-collector:4317"
 		}
 		return registry.AssetResult{Outputs: map[string]string{"endpoint": endpoint, "mode": "env"}}, nil
 	}

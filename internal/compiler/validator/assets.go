@@ -10,6 +10,7 @@ import (
 	assetdomain "github.com/radryc/guardian/internal/domain/asset"
 	assetdefs "github.com/radryc/guardian/internal/domain/assets"
 	intentdomain "github.com/radryc/guardian/internal/domain/intent"
+	"github.com/radryc/guardian/internal/workloadguard"
 )
 
 func validateConfigPayloadKeys(payload map[string]string) error {
@@ -115,8 +116,9 @@ func validateIntentAssets(assets []intentdomain.AssetSpec, intentHints []assetdo
 	}
 
 	ctx := assetdefs.ValidationContext{
-		AssetTypes:        assetTypes,
-		RequireSecretRefs: strings.EqualFold(strings.TrimSpace(os.Getenv("GUARDIAN_REQUIRE_SECRET_REFS")), "true"),
+		AssetTypes:           assetTypes,
+		RequireSecretRefs:    strings.EqualFold(strings.TrimSpace(os.Getenv("GUARDIAN_REQUIRE_SECRET_REFS")), "true"),
+		AllowUnsafeWorkloads: workloadguard.UnsafeWorkloadsAllowed(),
 	}
 	for _, asset := range orderedAssets {
 		for _, dep := range asset.DependsOn {

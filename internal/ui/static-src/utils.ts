@@ -85,7 +85,7 @@ export function toast(message: string, type: "success" | "error" | "info" = "inf
   const container = document.getElementById("toastContainer");
   if (!container) return;
   const el = document.createElement("div");
-  el.className = `toast toast-${type}`;
+  el.className = `toast ${type} toast-${type}`;
   el.setAttribute("role", "status");
   el.setAttribute("aria-live", "polite");
   el.textContent = message;

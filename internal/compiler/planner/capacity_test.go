@@ -74,6 +74,9 @@ spec:
 	if intent.ReleaseHash == "" {
 		t.Fatal("release hash is empty")
 	}
+	if len(intent.ReleaseHash) > 63 {
+		t.Fatalf("release hash %q is too long for a Kubernetes label value", intent.ReleaseHash)
+	}
 	if intent.Spec.Spec.TargetPusher != "k8s-aws-eu" || intent.Spec.Spec.Target.Cluster != "prod-aws-eu-1" {
 		t.Fatalf("default home target not applied: %+v", intent.Spec.Spec.Target)
 	}

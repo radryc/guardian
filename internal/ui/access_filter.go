@@ -109,14 +109,14 @@ func (pa *pusherAccess) allows(name string) bool {
 // anonymous callers, trusted machine callers, and every caller while the
 // access policy is disabled or unloaded get redacted values.
 func (s *Server) mayViewPusherTokens(ctx context.Context) bool {
-	if s == nil || s.access == nil {
+	if s == nil {
 		return false
 	}
 	identity, ok := coreauthz.IdentityFromContext(ctx)
 	if !ok || identity.IsAnonymous() {
 		return false
 	}
-	return s.access.IsAdmin(ctx)
+	return s.identityIsAdmin(ctx)
 }
 
 // filterScanPushers narrows the configured scan pushers to the ones the caller

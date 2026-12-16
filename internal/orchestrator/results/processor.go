@@ -13,6 +13,7 @@ import (
 
 	historydomain "github.com/radryc/guardian/internal/domain/history"
 	intentdomain "github.com/radryc/guardian/internal/domain/intent"
+	partitiondomain "github.com/radryc/guardian/internal/domain/partition"
 	releasedomain "github.com/radryc/guardian/internal/domain/release"
 	statedomain "github.com/radryc/guardian/internal/domain/state"
 	taskdomain "github.com/radryc/guardian/internal/domain/task"
@@ -163,7 +164,7 @@ func (p *Processor) ProcessResult(ctx context.Context, result *taskdomain.TaskRe
 	}
 	redactResultSecrets(taskFile, result)
 	if capacityPool != "" {
-		return p.handleCapacityResult(ctx, base, state, result, capacityPool)
+		return p.handleCapacityResult(ctx, base, state, taskFile, result, capacityPool)
 	}
 
 	switch result.Op {
@@ -574,7 +575,7 @@ func (p *Processor) ProcessResult(ctx context.Context, result *taskdomain.TaskRe
 	}
 }
 
-func (p *Processor) handleCapacityResult(ctx context.Context, base, state *statedomain.IntentState, result *taskdomain.TaskResult, pool string) error {
+func (p *Processor) handleCapacityResult(ctx context.Context, base, state *statedomain.IntentState, taskFile *taskdomain.Task, result *taskdomain.TaskResult, pool string) error {
 	ct := state.CapacityTasks[pool]
 	delete(state.CapacityTasks, pool)
 	if state.OutOfSyncPools == nil {
@@ -621,11 +622,61 @@ func (p *Processor) handleCapacityResult(ctx context.Context, base, state *state
 			state.Outputs[k] = v
 		}
 	}
+
+	// A successful DIFF or CHECK is a preflight for a per-pool APPLY. Queue
+	// the apply task with the same capacity target instead of only flipping
+	// the aggregate status (which would report healthy without ever applying
+	// the manifest on that pool).
+	needApply := false
+	switch result.Op {
+	case taskdomain.OpDiff:
+		driftSettled := result.Drift == nil || result.Drift.Status == "InSync" || len(result.Drift.ChangedAssets) == 0
+		needApply = !driftSettled
+	case taskdomain.OpCheck:
+		needApply = true
+	}
+	if needApply {
+		if state.IntentType == intentdomain.TypeObserved {
+			state.CapacityTasks[pool] = ct
+			state.Status = statedomain.StatusObserved
+			if err := p.persistIntentState(ctx, base, state); err != nil {
+				return err
+			}
+			p.cleanupQueueArtifacts(ctx, result.Pusher, result.TaskID)
+			return nil
+		}
+		next, err := p.nextTask(ctx, taskFile, state, taskdomain.OpApply)
+		if err != nil {
+			return err
+		}
+		ct.TaskID = next.TaskID
+		ct.Pusher = next.TargetPusher
+		ct.Pool = pool
+		ct.Status = string(common.QueuedStatus(state.Status, taskdomain.OpApply))
+		ct.LastError = nil
+		ct.UpdatedAt = next.CreatedAt
+		state.CapacityTasks[pool] = ct
+		state.Status = common.QueuedStatus(state.Status, taskdomain.OpApply)
+		state.LastError = nil
+		state.Timestamps.LastQueuedAt = next.CreatedAt
+		state.Timestamps.LastApplyAt = next.CreatedAt
+		if err := p.dispatcher.QueueTask(ctx, next); err != nil {
+			return err
+		}
+		if err := p.persistIntentState(ctx, base, state); err != nil {
+			return err
+		}
+		log.Printf("results: queued capacity apply task=%s from %s task=%s partition=%s intent=%s pusher=%s pool=%s",
+			next.TaskID, result.Op, result.TaskID, result.Partition, result.Intent, next.TargetPusher, pool)
+		p.cleanupQueueArtifacts(ctx, result.Pusher, result.TaskID)
+		return nil
+	}
+
+	// Check whether it was the last outstanding capacity task.
 	if len(state.CapacityTasks) > 0 {
 		state.Status = statedomain.StatusApplying
-		if result.Op == taskdomain.OpDiff || result.Op == taskdomain.OpCheck {
-			state.Status = common.QueuedStatus(state.Status, taskdomain.OpApply)
-		}
+	} else if allCapacityTasksDone(state.CapacityTasks) {
+		state.Status = statedomain.StatusApplyFailed
 	} else {
 		state.Status = statedomain.StatusHealthy
 		state.LastError = nil
@@ -639,6 +690,11 @@ func (p *Processor) handleCapacityResult(ctx context.Context, base, state *state
 		return err
 	}
 	p.cleanupQueueArtifacts(ctx, result.Pusher, result.TaskID)
+	if state.Status == statedomain.StatusHealthy && len(state.CapacityTasks) == 0 {
+		if err := p.queueDependents(ctx, state.Partition); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -894,14 +950,52 @@ func (p *Processor) queueDependents(ctx context.Context, partition string) error
 		if err != nil {
 			return err
 		}
+		queueTaskID := next.TaskID
+		if len(state.CapacityTargets) > 0 {
+			var reachable []partitiondomain.CapacityTarget
+			for _, target := range state.CapacityTargets {
+				if target.OutOfSync || strings.TrimSpace(target.PusherRef) == "" {
+					continue
+				}
+				reachable = append(reachable, target)
+			}
+			if len(reachable) > 0 {
+				state.CapacityTasks = map[string]statedomain.CapacityTaskState{}
+				for i, target := range reachable {
+					task := next
+					if i > 0 {
+						task = common.BuildTaskFromExisting(next, taskdomain.OpDiff)
+						task.PriorOutputs = copyStringMap(next.PriorOutputs)
+					}
+					common.ApplyCapacityTarget(task, target)
+					if i == 0 {
+						queueTaskID = task.TaskID
+						state.TargetPusher = task.TargetPusher
+						state.Target = task.Target
+						state.Labels = copyStringMap(task.Labels)
+					}
+					state.CapacityTasks[target.Pool] = statedomain.CapacityTaskState{
+						TaskID:    task.TaskID,
+						Pusher:    task.TargetPusher,
+						Pool:      target.Pool,
+						Status:    string(common.QueuedStatus(state.Status, taskdomain.OpDiff)),
+						UpdatedAt: task.CreatedAt,
+					}
+					if err := p.dispatcher.QueueTask(ctx, task); err != nil {
+						return err
+					}
+				}
+			} else if err := p.dispatcher.QueueTask(ctx, next); err != nil {
+				return err
+			}
+		} else if err := p.dispatcher.QueueTask(ctx, next); err != nil {
+			return err
+		}
 		state.Status = common.QueuedStatus(state.Status, taskdomain.OpDiff)
-		state.LastTaskID = next.TaskID
+		state.LastTaskID = queueTaskID
 		state.LastError = nil
 		state.Timestamps.LastQueuedAt = next.CreatedAt
 		state.Timestamps.LastDiffAt = next.CreatedAt
-		if err := p.dispatcher.QueueTask(ctx, next); err != nil {
-			return err
-		}
 		if err := p.persistIntentState(ctx, base, state); err != nil {
 			return err
 		}
@@ -912,7 +1006,7 @@ func (p *Processor) queueDependents(ctx context.Context, partition string) error
 				Type:      "intent.unblocked",
 				Message:   "Dependencies satisfied; queued reconciliation",
 				Details: map[string]string{
-					"taskID": next.TaskID,
+					"taskID": queueTaskID,
 				},
 			})
 		}

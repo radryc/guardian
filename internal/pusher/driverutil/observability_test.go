@@ -126,7 +126,7 @@ func TestApplyObservabilityEnvUsesServiceNameOverride(t *testing.T) {
 		},
 		Target: targetdomain.Placement{Cluster: "main"},
 	}
-	env := ApplyObservabilityEnv(nil, in, "kubernetes", "otel-collector.otel.svc.cluster.local:4317")
+	env := ApplyObservabilityEnv(nil, in, "kubernetes", "http://otel-collector.otel.svc.cluster.local:4317")
 	if got := env["OTEL_SERVICE_NAME"]; got != "doctor.query.query" {
 		t.Fatalf("OTEL_SERVICE_NAME = %q", got)
 	}
@@ -139,6 +139,36 @@ func TestApplyObservabilityEnvUsesServiceNameOverride(t *testing.T) {
 	}
 	if got := env["OTEL_TRACES_SAMPLER"]; got != "parentbased_always_on" {
 		t.Fatalf("OTEL_TRACES_SAMPLER = %q", got)
+	}
+	if got := env["OTEL_EXPORTER_OTLP_ENDPOINT"]; got != "http://otel-collector.otel.svc.cluster.local:4317" {
+		t.Fatalf("OTEL_EXPORTER_OTLP_ENDPOINT = %q", got)
+	}
+	if got := env["OTEL_EXPORTER_OTLP_PROTOCOL"]; got != "grpc" {
+		t.Fatalf("OTEL_EXPORTER_OTLP_PROTOCOL = %q", got)
+	}
+	if got := env["OTEL_EXPORTER_OTLP_INSECURE"]; got != "true" {
+		t.Fatalf("OTEL_EXPORTER_OTLP_INSECURE = %q", got)
+	}
+}
+
+func TestApplyObservabilityEnvPreservesExplicitInsecure(t *testing.T) {
+	in := registry.AssetInput{
+		PartitionName: "doctor",
+		IntentName:    "query",
+		PusherName:    "k8s-main",
+		Asset:         taskdomain.AbstractAsset{Type: "Compute", Name: "query"},
+		Assets: map[string]taskdomain.AbstractAsset{
+			"observability": {
+				Type:       "Observability",
+				Name:       "observability",
+				Properties: map[string]any{"mode": "auto", "targets": []string{"query"}},
+			},
+		},
+		Target: targetdomain.Placement{Cluster: "main"},
+	}
+	env := ApplyObservabilityEnv(map[string]string{"OTEL_EXPORTER_OTLP_INSECURE": "false"}, in, "kubernetes", "https://collector.example:4317")
+	if got := env["OTEL_EXPORTER_OTLP_INSECURE"]; got != "false" {
+		t.Fatalf("explicit OTEL_EXPORTER_OTLP_INSECURE overwritten: %q", got)
 	}
 }
 

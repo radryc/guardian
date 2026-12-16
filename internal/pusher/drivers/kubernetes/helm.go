@@ -47,6 +47,7 @@ type HelmRenderRequest struct {
 	Hooks        bool
 	CRDs         string
 	AtlasManaged bool
+	AtlasLabels  map[string]string
 }
 
 // HelmApplyRequest describes an install/upgrade operation.
@@ -360,6 +361,12 @@ func (d *HelmReleaseDriver) buildRequest(ctx context.Context, in registry.AssetI
 		CRDs:         helmCRDPolicy(spec),
 		AtlasManaged: atlasManaged(in),
 	}
+	if req.AtlasManaged {
+		req.AtlasLabels = map[string]string{}
+		for k, v := range in.Labels {
+			req.AtlasLabels[k] = v
+		}
+	}
 	if path := strings.TrimSpace(spec.Chart.Path); path != "" {
 		if in.Store == nil {
 			return req, redactor, fmt.Errorf("store is required to read chart payload %s", path)
@@ -440,6 +447,9 @@ func (d *HelmReleaseDriver) Check(ctx context.Context, in registry.AssetInput) e
 	}
 	rendered, err := d.engine.Check(ctx, req)
 	if err != nil {
+		return fmt.Errorf("helm check: %s", redactor.redact(err.Error()))
+	}
+	if err := validateManifestHardening([]byte(rendered.Manifest)); err != nil {
 		return fmt.Errorf("helm check: %s", redactor.redact(err.Error()))
 	}
 	if d.admission != nil && strings.TrimSpace(rendered.Manifest) != "" {
@@ -525,15 +535,16 @@ func (d *HelmReleaseDriver) Apply(ctx context.Context, in registry.AssetInput) (
 		return registry.AssetResult{}, err
 	}
 	prefix := in.Asset.Name + "."
-	if d.admission != nil {
-		rendered, checkErr := d.engine.Check(ctx, req)
-		if checkErr != nil {
-			return registry.AssetResult{}, fmt.Errorf("helm apply: %s", redactor.redact(checkErr.Error()))
-		}
-		if strings.TrimSpace(rendered.Manifest) != "" {
-			if admissionErr := d.admission.CheckAdmission(ctx, req.Namespace, []byte(rendered.Manifest)); admissionErr != nil {
-				return registry.AssetResult{}, fmt.Errorf("helm apply: admission denied: %s", redactor.redact(admissionErr.Error()))
-			}
+	rendered, checkErr := d.engine.Check(ctx, req)
+	if checkErr != nil {
+		return registry.AssetResult{}, fmt.Errorf("helm apply: %s", redactor.redact(checkErr.Error()))
+	}
+	if err := validateManifestHardening([]byte(rendered.Manifest)); err != nil {
+		return registry.AssetResult{}, fmt.Errorf("helm apply: %s", redactor.redact(err.Error()))
+	}
+	if d.admission != nil && strings.TrimSpace(rendered.Manifest) != "" {
+		if admissionErr := d.admission.CheckAdmission(ctx, req.Namespace, []byte(rendered.Manifest)); admissionErr != nil {
+			return registry.AssetResult{}, fmt.Errorf("helm apply: admission denied: %s", redactor.redact(admissionErr.Error()))
 		}
 	}
 	applyReq := HelmApplyRequest{

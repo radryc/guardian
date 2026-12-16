@@ -8,6 +8,8 @@
 !internal/**
 !pkg/
 !pkg/**
+!flags/
+!flags/**
 !docker/
 !docker/**
 **/*:Zone.Identifier

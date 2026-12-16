@@ -909,13 +909,52 @@ func (r *Reconciler) reconcilePartition(ctx context.Context, partitionName strin
 			if err != nil {
 				return fail(err)
 			}
-			current.Status = common.QueuedStatus(current.Status, nextOp)
-			current.LastTaskID = next.TaskID
-			current.LastError = nil
-			current.Timestamps.LastQueuedAt = next.CreatedAt
-			current.Timestamps.LastDiffAt = next.CreatedAt
-			if err := r.dispatcher.QueueTask(ctx, next); err != nil {
-				return fail(err)
+			if len(compiledIntent.CapacityTargets) > 0 {
+				reachable := planner.ReachableCapacityTargets(compiledIntent.CapacityTargets)
+				if len(reachable) == 0 {
+					current.Status = statedomain.StatusBlocked
+					msg := "capacity poolSet has no reachable pools"
+					current.LastError = &msg
+				} else {
+					current.CapacityTasks = map[string]statedomain.CapacityTaskState{}
+					for i, target := range reachable {
+						task := next
+						if i > 0 {
+							task = common.BuildTaskFromExisting(next, nextOp)
+							task.PriorOutputs = copyStringMap(next.PriorOutputs)
+						}
+						common.ApplyCapacityTarget(task, target)
+						if i == 0 {
+							current.LastTaskID = task.TaskID
+							current.TargetPusher = task.TargetPusher
+							current.Target = task.Target
+							current.Labels = copyStringMap(task.Labels)
+						}
+						current.CapacityTasks[target.Pool] = statedomain.CapacityTaskState{
+							TaskID:    task.TaskID,
+							Pusher:    task.TargetPusher,
+							Pool:      target.Pool,
+							Status:    string(common.QueuedStatus(current.Status, nextOp)),
+							UpdatedAt: task.CreatedAt,
+						}
+						if err := r.dispatcher.QueueTask(ctx, task); err != nil {
+							return fail(err)
+						}
+					}
+					current.Status = common.QueuedStatus(current.Status, nextOp)
+					current.LastError = nil
+					current.Timestamps.LastQueuedAt = next.CreatedAt
+					current.Timestamps.LastDiffAt = next.CreatedAt
+				}
+			} else {
+				current.Status = common.QueuedStatus(current.Status, nextOp)
+				current.LastTaskID = next.TaskID
+				current.LastError = nil
+				current.Timestamps.LastQueuedAt = next.CreatedAt
+				current.Timestamps.LastDiffAt = next.CreatedAt
+				if err := r.dispatcher.QueueTask(ctx, next); err != nil {
+					return fail(err)
+				}
 			}
 			if err := r.persistIntentState(ctx, base, current); err != nil {
 				return fail(err)

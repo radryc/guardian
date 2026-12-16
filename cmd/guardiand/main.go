@@ -43,6 +43,7 @@ import (
 	"github.com/radryc/guardian/internal/tlsxutil"
 	uiuipkg "github.com/radryc/guardian/internal/ui"
 	unmanagedpkg "github.com/radryc/guardian/internal/unmanaged"
+	"github.com/radryc/guardian/internal/workloadguard"
 	"github.com/radryc/guardian/internal/workspacepub"
 	"github.com/radryc/guardian/pkg/guardianapi"
 	"github.com/radryc/monofs/pkg/audit"
@@ -73,6 +74,7 @@ func main() {
 	var requireUIAuth bool
 	var allowLoopbackAnonymous bool
 	var allowUnpolicedMutations bool
+	var allowUnsafeWorkloads bool
 	var trustedOrigins string
 	var enableHSTS bool
 	flag.StringVar(&configPath, "config", "", "path to guardian config file")
@@ -84,9 +86,14 @@ func main() {
 	flag.BoolVar(&requireUIAuth, "require-ui-auth", true, "Reject anonymous Guardian UI/API mutations")
 	flag.BoolVar(&allowLoopbackAnonymous, "allow-loopback-anonymous", false, "Allow anonymous loopback mutations for local development")
 	flag.BoolVar(&allowUnpolicedMutations, "allow-unpoliced-mutations", false, "Allow mutations while no enforcing access policy is loaded (local/bootstrap only)")
+	flag.BoolVar(&allowUnsafeWorkloads, "allow-unsafe-workloads", false, "Allow privileged containers, added capabilities, host namespaces, host mounts and secret mounts in workloads (unsafe; default deny)")
 	flag.StringVar(&trustedOrigins, "trusted-origins", "", "Comma-separated extra origins allowed to submit browser mutations")
 	flag.BoolVar(&enableHSTS, "enable-hsts", false, "Emit Strict-Transport-Security even when TLS terminates upstream")
 	flag.Parse()
+	if allowUnsafeWorkloads {
+		_ = os.Setenv(workloadguard.EnvAllowUnsafeWorkloads, "true")
+		log.Printf("guardian: WARNING unsafe workload features are enabled (privileged/capabilities/host namespaces/host bind mounts/secret mounts)")
+	}
 
 	// Environment fallbacks (guardiand is primarily env-driven in deployments).
 	if authzOIDCIssuer == "" {
@@ -478,6 +485,7 @@ func main() {
 			AllowUnpolicedMutations: allowUnpolicedMutations,
 			AccessPolicyToken:       strings.TrimSpace(os.Getenv("GUARDIAN_ACCESS_POLICY_TOKEN")),
 			RequireAuthentication:   requireUIAuth,
+			AdminGroups:             parseGuardianAdminGroups(),
 			AllowLoopbackAnonymous:  allowLoopbackAnonymous,
 			TrustedOrigins:          trustedOriginList,
 			EnableHSTS:              enableHSTS,
@@ -1096,7 +1104,16 @@ func liveResultIntent(ctx context.Context, store guardianapi.Store, result *task
 	if err != nil || state == nil {
 		return false
 	}
-	if state.LastTaskID != result.TaskID {
+	tracked := state.LastTaskID == result.TaskID
+	if !tracked {
+		for _, ct := range state.CapacityTasks {
+			if ct.TaskID == result.TaskID && (ct.Pusher == "" || ct.Pusher == result.Pusher) {
+				tracked = true
+				break
+			}
+		}
+	}
+	if !tracked {
 		return false
 	}
 	active, err := common.HasActiveTask(ctx, store, state)

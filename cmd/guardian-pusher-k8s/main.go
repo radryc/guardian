@@ -31,6 +31,7 @@ import (
 	"github.com/radryc/guardian/internal/telemetry"
 	"github.com/radryc/guardian/internal/tlsxutil"
 	"github.com/radryc/guardian/internal/versioning/revisions"
+	"github.com/radryc/guardian/internal/workloadguard"
 	"github.com/radryc/guardian/pkg/guardianapi"
 )
 
@@ -56,6 +57,7 @@ func main() {
 	var readToken string
 	var readTokenFile string
 	var readDisabled bool
+	var allowUnsafeWorkloads bool
 	flag.StringVar(&pusherName, "pusher-name", "", "pusher name (default: k8s-<cluster>)")
 	flag.StringVar(&cluster, "cluster", "", "target cluster handled by this worker")
 	flag.StringVar(&storeDir, "store-dir", "", "filesystem-backed Guardian store")
@@ -77,7 +79,12 @@ func main() {
 	flag.StringVar(&readToken, "read-token", os.Getenv("GUARDIAN_K8SREAD_TOKEN"), "bearer token required by the Kubernetes read API")
 	flag.StringVar(&readTokenFile, "read-token-file", os.Getenv("GUARDIAN_K8SREAD_TOKEN_FILE"), "file containing the bearer token; re-read on each request")
 	flag.BoolVar(&readDisabled, "read-disabled", false, "disable the Kubernetes read API")
+	flag.BoolVar(&allowUnsafeWorkloads, "allow-unsafe-workloads", false, "Allow privileged containers, added capabilities, host namespaces, host mounts and secret mounts in workloads (unsafe; default deny)")
 	flag.Parse()
+	if allowUnsafeWorkloads {
+		_ = os.Setenv(workloadguard.EnvAllowUnsafeWorkloads, "true")
+		log.Printf("kubernetes pusher: WARNING unsafe workload features are enabled (privileged/capabilities/host namespaces/host bind mounts/secret mounts)")
+	}
 	if monofsToken == "" {
 		monofsToken = strings.TrimSpace(os.Getenv("GUARDIAN_MONOFS_TOKEN"))
 	}

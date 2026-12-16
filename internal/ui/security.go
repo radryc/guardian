@@ -35,31 +35,48 @@ func (s *Server) applySecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// checkUIAuth rejects anonymous mutations when authentication is required.
-// Loopback requests may be exempted for local development, but only when the
-// deployment explicitly configures that escape hatch.
+// checkUIAuth rejects anonymous protected UI/API requests when authentication is
+// required. Unlike the historical mutation-only guard this applies to reads as
+// well. Explicitly public or self-authenticating machine endpoints perform their
+// own checks. Loopback requests may be exempted for local development, but only
+// when the deployment explicitly configures that escape hatch and never for the
+// display bundle.
 func (s *Server) checkUIAuth(w http.ResponseWriter, r *http.Request) bool {
-	if s == nil || !s.requireAuthentication || isSafeMethod(r.Method) {
+	if s == nil || !s.requireAuthentication {
 		return true
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/m2m/") || strings.HasPrefix(r.URL.Path, "/api/access/") {
-		// Machine-to-machine endpoints perform their own token checks.
+	if r == nil || !strings.HasPrefix(r.URL.Path, "/api/") {
 		return true
 	}
-	if (strings.HasPrefix(r.URL.Path, "/api/runbooks/") || strings.HasPrefix(r.URL.Path, "/api/supplychain/")) && s.requestHasInternalToken(r) {
+	switch {
+	case r.URL.Path == "/api/me", r.URL.Path == "/api/v1/status/buildinfo":
+		return true
+	case r.URL.Path == "/api/client-config":
+		// Handler enforces loopback or the configured discovery token.
+		return true
+	case strings.HasPrefix(r.URL.Path, "/api/m2m/"), strings.HasPrefix(r.URL.Path, "/api/access/"):
+		// Machine-to-machine endpoints perform their own token/admin checks.
+		return true
+	case r.URL.Path == "/api/display-profiles/bundle":
+		if s.canReadDisplayBundle(r) {
+			return true
+		}
+	case strings.HasPrefix(r.URL.Path, "/api/runbooks"), strings.HasPrefix(r.URL.Path, "/api/supplychain"):
 		// Doctor-oncall dispatches runbooks and pipeline workers post
-		// attestations as trusted machine callers.
-		return true
+		// attestations/reads as trusted machine callers.
+		if s.requestHasInternalToken(r) {
+			return true
+		}
 	}
 	identity, _ := coreauthz.IdentityFromContext(r.Context())
 	if !identity.IsAnonymous() {
 		return true
 	}
-	if s.allowLoopbackAnonymous && requestIsLoopback(r) {
+	if s.allowLoopbackAnonymous && r.URL.Path != "/api/display-profiles/bundle" && requestIsLoopback(r) {
 		return true
 	}
 	w.Header().Set("WWW-Authenticate", "Bearer")
-	writeError(w, http.StatusUnauthorized, errString("authentication is required for UI mutations"))
+	writeError(w, http.StatusUnauthorized, errString("authentication is required"))
 	return false
 }
 

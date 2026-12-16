@@ -1062,6 +1062,7 @@ function renderAppGrid(): void {
       <button class="app-tile ${active ? "active" : ""}" data-partition="${escapeAttr(item.name)}" data-health="${escapeAttr(item.health ?? "neutral")}">
         <div class="app-tile-body">
           <div class="app-tile-name">${escapeHtml(item.name)}</div>
+          ${(item.errors ?? []).length ? `<div class="app-tile-error" title="${escapeAttr((item.errors ?? []).join("\n"))}"><span class="badge badge-failing">Error</span><span>${escapeHtml(item.errors[0])}</span></div>` : ""}
           ${item.originLabel ? `<div class="app-tile-origin"><span class="origin-pill origin-${escapeAttr(item.origin ?? "native")}" title="${escapeAttr(item.originDetail ?? "")}">${escapeHtml(item.originLabel)}</span></div>` : ""}
           ${labels.length ? `<div class="app-tile-labels">${labels.map((l: string) => `<span class="app-tile-label">${escapeHtml(l)}</span>`).join("")}</div>` : ""}
           ${(item.rolloutStrategies ?? []).length ? `<div class="app-tile-rollout">${(item.rolloutStrategies ?? []).map((strategy: string) => rolloutStrategyBadge(strategy)).join("")}</div>` : ""}
@@ -1089,6 +1090,39 @@ function renderAppGrid(): void {
   container.querySelectorAll<HTMLElement>("[data-partition]").forEach((tile) => {
     tile.addEventListener("click", () => selectPartition(tile.dataset.partition!).catch(handleError));
   });
+}
+
+function compilerErrorAction(message: string, hint?: string): string {
+  if (hint && hint.trim()) return hint.trim();
+  const lower = (message || "").toLowerCase();
+  if (lower.includes("capacity poolset") && lower.includes("not found")) {
+    return "Seed or create the referenced Atlas CapacityPoolSet (for the chart: atlas.defaultPoolSet.enabled=true or run seed-atlas-default-poolset.sh), mirror /atlas/v1 to this Guardian store or set ATLAS_URL/ATLAS_TOKEN on guardiand, then reconcile the partition.";
+  }
+  if (lower.includes("has no enabled pool")) {
+    return "Enable at least one Kubernetes CapacityPool in the referenced CapacityPoolSet, or remove defaults.capacity from the partition.";
+  }
+  if (lower.includes("guardian_atlas_pools_enabled")) {
+    return "Set GUARDIAN_ATLAS_POOLS_ENABLED=true on guardiand (the Helm chart sets this when atlas.enabled=true), then restart guardiand.";
+  }
+  if (lower.includes("conflicts with defaults.targetpusher")) {
+    return "Remove defaults.targetPusher from the partition config, or add the atlas.strata.io/allow-capacity-override=true label to opt into a static target.";
+  }
+  if (lower.includes("load atlas capacity pool set")) {
+    return "Check ATLAS_URL/ATLAS_TOKEN and MonoFS connectivity from guardiand to the Atlas state store, then reconcile again.";
+  }
+  return "Review the compiler message below, fix the referenced partition config or intent/payload manifest, then re-push and reconcile the partition.";
+}
+
+function renderCompilerDiagnostic(detail: any): string {
+  const message = String(detail?.compilerError ?? "").trim();
+  if (!message) return "";
+  const action = compilerErrorAction(message, detail?.compilerHint);
+  return `
+    <div class="compiler-diagnostic" role="alert">
+      <div class="compiler-diagnostic-message"><span class="badge badge-failing">Compiler error</span><span class="compiler-diagnostic-text">${escapeHtml(message)}</span></div>
+      <div class="compiler-diagnostic-action"><strong>Action:</strong> ${escapeHtml(action)}</div>
+    </div>
+  `;
 }
 
 // ── Render: partition detail ──────────────────────────
@@ -1128,17 +1162,17 @@ function renderPartitionDetail(): void {
           ${partitionLabels.stack ? `<span class="pill">${escapeHtml(partitionLabels.stack)}</span>` : ""}
           <span class="pill">${escapeHtml(detail.partition.manifest.spec?.deletionPolicy ?? "orphan")} deletion</span>
           <span class="pill">${escapeHtml(detail.partition.manifest.spec?.reconciliation?.mode ?? "manual")} reconcile</span>
-          ${detail.compilerError ? `<span class="badge badge-failing">Compiler warning</span>` : ""}
+          ${detail.compilerError ? `<span class="badge badge-failing" title="${escapeAttr(detail.compilerError)}">Compiler error</span>` : ""}
         </div>
         <h2>${escapeHtml(detail.partition.manifest.metadata.name)}</h2>
         <p>${escapeHtml(health.summary ?? "Partition summary unavailable.")}</p>
+        ${renderCompilerDiagnostic(detail)}
         ${health.status === "pending" ? renderProgressingInfo(detail) : ""}
         <div class="pill-row mt-2">
           ${partitionLabels.endpoint ? `<span class="pill">${escapeHtml(partitionLabels.endpoint)}</span>` : ""}
           ${partitionLabels.topology ? `<span class="pill">${escapeHtml(partitionLabels.topology)}</span>` : ""}
           ${partitionLabels.managedBy ? `<span class="pill">${escapeHtml(partitionLabels.managedBy)}</span>` : ""}
           ${(detail.partition.state?.errors ?? []).map((e: string) => `<span class="pill">${escapeHtml(e)}</span>`).join("")}
-          ${detail.compilerError ? `<span class="pill">${escapeHtml(detail.compilerError)}</span>` : ""}
         </div>
       </div>
       ${heroMetric("Healthy", health.healthy ?? 0)}

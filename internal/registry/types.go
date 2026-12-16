@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/radryc/guardian/internal/netguard"
 )
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
@@ -259,8 +261,8 @@ func (p *Pusher) Validate() error {
 		return fmt.Errorf("invalid pusher provider %q", p.Provider)
 	}
 	if p.ObservedAPIURL != "" {
-		if !strings.HasPrefix(p.ObservedAPIURL, "http://") && !strings.HasPrefix(p.ObservedAPIURL, "https://") {
-			return fmt.Errorf("observedApiUrl must be an http(s) URL")
+		if err := netguard.ValidateURL(p.ObservedAPIURL); err != nil {
+			return fmt.Errorf("observedApiUrl: %w", err)
 		}
 	} else if p.Provider == "" || p.Provider == "aws" {
 		return fmt.Errorf("observedApiUrl is required")

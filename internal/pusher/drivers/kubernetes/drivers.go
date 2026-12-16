@@ -439,6 +439,15 @@ func (d *ComputeDriver) Check(ctx context.Context, in registry.AssetInput) error
 	if err != nil {
 		return err
 	}
+	if !spec.ObserveExisting {
+		payload, err := loadWorkloadPayload(ctx, in)
+		if err != nil {
+			return err
+		}
+		if err := validateComputeHardening(spec, payload); err != nil {
+			return err
+		}
+	}
 	deployment, ok, err := d.backend.GetDeployment(ctx, namespace(in), computeDeploymentName(in, spec))
 	if err != nil {
 		return err
@@ -644,7 +653,7 @@ func (d *ComputeDriver) Apply(ctx context.Context, in registry.AssetInput) (regi
 	}
 	container.Env = env
 	if !driverutil.AutoInstrumentDisabled(spec.Labels) {
-		container.Env = driverutil.ApplyObservabilityEnv(env, in, "kubernetes", "otel-collector.otel.svc.cluster.local:4317")
+		container.Env = driverutil.ApplyObservabilityEnv(env, in, "kubernetes", "http://otel-collector.otel.svc.cluster.local:4317")
 	}
 	container.Image = spec.Image
 	deployment := Deployment{
@@ -658,6 +667,9 @@ func (d *ComputeDriver) Apply(ctx context.Context, in registry.AssetInput) (regi
 		AvailableReplicas: replicas,
 		Container:         container,
 		HostUsers:         spec.HostUsers,
+		HostNetwork:       spec.HostNetwork,
+		HostPID:           spec.HostPID,
+		HostIPC:           spec.HostIPC,
 		AllowZeroReplicas: managed,
 	}
 	if managed {
@@ -678,6 +690,9 @@ func (d *ComputeDriver) Apply(ctx context.Context, in registry.AssetInput) (regi
 		deployment.Labels[key] = value
 	}
 	applyWorkloadPayload(&deployment, payload)
+	if err := validateEffectiveKubernetesDeployment(deployment); err != nil {
+		return registry.AssetResult{}, err
+	}
 	// Join every referenced network so its NetworkPolicy selects these pods.
 	if len(spec.Networks) > 0 {
 		if deployment.Labels == nil {
@@ -1145,7 +1160,7 @@ func (d *ObservabilityDriver) Apply(ctx context.Context, in registry.AssetInput)
 	if observabilityEnvOnly(spec) {
 		endpoint := strings.TrimSpace(spec.Endpoint)
 		if endpoint == "" {
-			endpoint = "otel-collector.otel.svc.cluster.local:4317"
+			endpoint = "http://otel-collector.otel.svc.cluster.local:4317"
 		}
 		return registry.AssetResult{Outputs: map[string]string{"endpoint": endpoint, "mode": "env"}}, nil
 	}
@@ -1237,7 +1252,17 @@ func (d *ObservabilityDriver) Destroy(ctx context.Context, in registry.AssetInpu
 }
 
 func (d *K8sResourceDriver) Check(ctx context.Context, in registry.AssetInput) error {
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	manifest, ok, err := loadK8sResourceManifest(ctx, in)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return validateManifestHardening(manifest)
+	}
+	return nil
 }
 
 func (d *K8sResourceDriver) ObserveState(ctx context.Context, in registry.AssetInput) (*taskdomain.HealthObservation, *taskdomain.ApplyReadiness, error) {
@@ -1258,12 +1283,28 @@ func (d *K8sResourceDriver) Diff(ctx context.Context, in registry.AssetInput) (t
 	if !ok {
 		return changedDrift(in.Asset.Name, "kubernetes manifest payload is missing"), nil
 	}
+	if err := validateManifestHardening(manifest); err != nil {
+		return taskdomain.DriftReport{}, err
+	}
 	if in.Store == nil {
 		return changedDrift(in.Asset.Name, "kubernetes manifest outputs pending"), nil
 	}
-	hash := hashWithPayload(driverutil.AssetHash(in), string(manifest))
+	canonical, err := canonicalK8sResourceManifest(in, manifest)
+	if err != nil {
+		return taskdomain.DriftReport{}, err
+	}
+	hash := hashWithPayload(driverutil.AssetHash(in), string(canonical))
 	if strings.TrimSpace(in.Outputs[in.Asset.Name+".manifestHash"]) != hash {
 		return changedDrift(in.Asset.Name, "kubernetes manifest differs"), nil
+	}
+	if atlasManaged(in) {
+		drifted, checkErr := d.atlasManifestLiveDrift(ctx, in, canonical)
+		if checkErr != nil {
+			return taskdomain.DriftReport{}, checkErr
+		}
+		if drifted {
+			return changedDrift(in.Asset.Name, "atlas-managed kubernetes workload differs"), nil
+		}
 	}
 	return inSyncDrift(in.Asset.Name, "kubernetes manifest is in sync"), nil
 }
@@ -1283,11 +1324,105 @@ func (d *K8sResourceDriver) Apply(ctx context.Context, in registry.AssetInput) (
 	if !ok {
 		return registry.AssetResult{}, fmt.Errorf("asset %s: payload.k8s is required", in.Asset.Name)
 	}
-	if err := d.backend.ApplyManifest(ctx, spec.Namespace, manifest); err != nil {
+	if err := validateManifestHardening(manifest); err != nil {
+		return registry.AssetResult{}, err
+	}
+	canonical, err := canonicalK8sResourceManifest(in, manifest)
+	if err != nil {
+		return registry.AssetResult{}, err
+	}
+	toApply := manifest
+	if atlasManaged(in) {
+		bootstrap := int64(-1)
+		if raw, has := in.Labels["atlas.strata.io/bootstrap-replicas"]; has {
+			if n, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); parseErr == nil && n >= 0 {
+				bootstrap = n
+			}
+		}
+		toApplyBytes, normErr := normalizeAtlasManagedK8sManifest(string(manifest), in.Labels,
+			func(kind, objNS, name string, current any, has bool) (any, bool) {
+				ns := strings.TrimSpace(objNS)
+				if ns == "" {
+					ns = strings.TrimSpace(spec.Namespace)
+					if ns == "" {
+						ns = namespace(in)
+					}
+				}
+				if kind == "Deployment" {
+					if _, exists, getErr := d.backend.GetDeployment(ctx, ns, name); getErr == nil && exists {
+						return nil, false
+					}
+				}
+				if bootstrap >= 0 {
+					return bootstrap, true
+				}
+				if has {
+					return current, true
+				}
+				return nil, false
+			})
+		if normErr != nil {
+			return registry.AssetResult{}, fmt.Errorf("normalize atlas manifest: %w", normErr)
+		}
+		toApply = []byte(toApplyBytes)
+	}
+	if err := d.backend.ApplyManifest(ctx, spec.Namespace, toApply); err != nil {
 		return registry.AssetResult{}, fmt.Errorf("apply kubernetes manifest: %w", err)
 	}
-	hash := hashWithPayload(driverutil.AssetHash(in), string(manifest))
+	hash := hashWithPayload(driverutil.AssetHash(in), string(canonical))
 	return registry.AssetResult{Outputs: map[string]string{"manifestHash": hash}}, nil
+}
+
+// atlasManifestLiveDrift checks the managed Deployment labels in the local
+// cluster. Intent outputs are shared across capacity-pool fan-out tasks, so a
+// hash-only comparison can wrongly report a spill pool in sync after only the
+// home pool applied the manifest.
+func (d *K8sResourceDriver) atlasManifestLiveDrift(ctx context.Context, in registry.AssetInput, manifest []byte) (bool, error) {
+	objects, err := parseManifestObjects(string(manifest))
+	if err != nil {
+		return false, err
+	}
+	checked := 0
+	for _, obj := range objects {
+		if obj.GetKind() != "Deployment" {
+			continue
+		}
+		checked++
+		ns := strings.TrimSpace(obj.GetNamespace())
+		if ns == "" {
+			ns = strings.TrimSpace(namespace(in))
+		}
+		live, ok, err := d.backend.GetDeployment(ctx, ns, obj.GetName())
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return true, nil
+		}
+		for k, v := range in.Labels {
+			if live.Labels[k] != v {
+				return true, nil
+			}
+		}
+	}
+	if checked == 0 {
+		// Raw manifests without a Deployment (for example CronJob-only
+		// partitions) fall back to the outputs hash comparison above.
+		return false, nil
+	}
+	return false, nil
+}
+
+func canonicalK8sResourceManifest(in registry.AssetInput, manifest []byte) ([]byte, error) {
+	if !atlasManaged(in) {
+		return manifest, nil
+	}
+	normalized, err := normalizeAtlasManagedK8sManifest(string(manifest), in.Labels,
+		func(_ string, _ string, _ string, _ any, _ bool) (any, bool) { return nil, false })
+	if err != nil {
+		return nil, fmt.Errorf("normalize atlas manifest: %w", err)
+	}
+	return []byte(normalized), nil
 }
 
 func (d *K8sResourceDriver) Destroy(ctx context.Context, in registry.AssetInput) error {

@@ -4,7 +4,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 
@@ -176,7 +175,7 @@ func (s *Server) handleDisplayBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.canReadDisplayBundle(r) {
-		writeError(w, http.StatusForbidden, fmt.Errorf("display bundle requires a service token, loopback access, or an admin session"))
+		writeError(w, http.StatusForbidden, fmt.Errorf("display bundle requires a service token or an admin session"))
 		return
 	}
 	bundle, version, err := s.displayProfiles.Bundle(r.Context())
@@ -189,8 +188,9 @@ func (s *Server) handleDisplayBundle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bundle)
 }
 
-// CanReadDisplayBundle reports whether the request carries the service token,
-// loopback identity, or an admin session allowed to read the bundle.
+// CanReadDisplayBundle reports whether the request carries the service token or
+// an admin session allowed to read the bundle. Loopback source addresses are
+// intentionally not treated as authorization.
 func (s *Server) CanReadDisplayBundle(r *http.Request) bool {
 	return s.canReadDisplayBundle(r)
 }
@@ -198,14 +198,16 @@ func (s *Server) CanReadDisplayBundle(r *http.Request) bool {
 func (s *Server) canReadDisplayBundle(r *http.Request) bool {
 	token := strings.TrimSpace(s.accessPolicyToken)
 	if token != "" {
-		header := strings.TrimSpace(r.Header.Get("Authorization"))
-		if strings.HasPrefix(header, "Bearer ") && subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(header, "Bearer ")), []byte(token)) == 1 {
+		provided := strings.TrimSpace(r.Header.Get("X-Guardian-Internal-Token"))
+		if provided == "" {
+			header := strings.TrimSpace(r.Header.Get("Authorization"))
+			if strings.HasPrefix(header, "Bearer ") {
+				provided = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+			}
+		}
+		if provided != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1 {
 			return true
 		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && (host == "127.0.0.1" || host == "::1") {
-		return true
 	}
 	return s.displayAdmin(r)
 }

@@ -12,6 +12,9 @@ type ValidationContext struct {
 	// RequireSecretRefs rejects inline Secret values. Repo-sourced bundles
 	// already enforce this; the flag extends the guardrail to all sources.
 	RequireSecretRefs bool
+	// AllowUnsafeWorkloads permits privileged containers, added capabilities,
+	// host namespaces, host bind mounts and secret mounts. Default is deny.
+	AllowUnsafeWorkloads bool
 }
 
 type Definition interface {

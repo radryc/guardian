@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,9 +15,10 @@ import (
 	"github.com/radryc/guardian/internal/awsobserve"
 	"github.com/radryc/guardian/internal/gcpobserve"
 	"github.com/radryc/guardian/internal/k8sobserve"
+	"github.com/radryc/guardian/internal/netguard"
 	"github.com/radryc/guardian/internal/onboarding"
-	"github.com/radryc/guardian/internal/tlsxutil"
 	"github.com/radryc/guardian/internal/pusher/probes"
+	"github.com/radryc/guardian/internal/tlsxutil"
 )
 
 const maxResponseBytes = 16 << 20
@@ -53,6 +55,7 @@ func NewClient(baseURL, token string, timeout time.Duration) *Client {
 	} else if enabled {
 		client.HTTP = httpClient
 	}
+	client.HTTP = netguard.HardenClient(client.HTTP)
 	return client
 }
 
@@ -62,6 +65,9 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	if c.initErr != nil {
 		return false, c.initErr
+	}
+	if err := netguard.ValidateURL(c.BaseURL); err != nil {
+		return false, fmt.Errorf("observed API %s %s: endpoint URL is not allowed", method, path)
 	}
 	endpoint := c.BaseURL + path
 	if len(query) > 0 {
@@ -77,7 +83,8 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
-		return false, err
+		log.Printf("[observed] build request %s %s failed: %v", method, path, err)
+		return false, fmt.Errorf("observed API %s %s: request could not be created", method, path)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -87,29 +94,26 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return false, fmt.Errorf("observed API %s %s: %w", method, path, err)
+		log.Printf("[observed] request %s %s failed: %v", method, path, err)
+		return false, fmt.Errorf("observed API %s %s: request failed", method, path)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return false, err
+		log.Printf("[observed] read response %s %s failed: %v", method, path, err)
+		return false, fmt.Errorf("observed API %s %s: response read failed", method, path)
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return false, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		message := strings.TrimSpace(string(data))
-		var apiErr struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(data, &apiErr) == nil && apiErr.Error != "" {
-			message = apiErr.Error
-		}
-		return false, fmt.Errorf("observed API %s %s: status %d: %s", method, path, resp.StatusCode, message)
+		log.Printf("[observed] request %s %s returned HTTP status %d", method, path, resp.StatusCode)
+		return false, fmt.Errorf("observed API %s %s: upstream request failed", method, path)
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
-			return false, fmt.Errorf("decode observed API response: %w", err)
+			log.Printf("[observed] decode response %s %s failed: %v", method, path, err)
+			return false, fmt.Errorf("observed API %s %s: invalid response", method, path)
 		}
 	}
 	return true, nil

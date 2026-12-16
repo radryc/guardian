@@ -68,6 +68,12 @@ type CompileInput struct {
 	AtlasPoolSets      map[string]CapacityPoolSet
 	UnreachablePushers map[string]bool
 	UnreachablePools   map[string]bool
+	// AllowUnresolvedCapacity lets local bundle validation compile a partition
+	// with defaults.capacity even when Atlas pool state is unavailable (for
+	// example guardianctl pushing from a one-shot bootstrap Job before the
+	// remote atlasd API is reachable). Guardian's reconciler never sets it, so
+	// deployed partitions still fail closed on a missing pool set.
+	AllowUnresolvedCapacity bool
 }
 
 func Compile(ctx context.Context, input CompileInput) (*CompiledPartition, error) {
@@ -96,26 +102,29 @@ func Compile(ctx context.Context, input CompileInput) (*CompiledPartition, error
 	if binding := part.Spec.Defaults.Capacity; binding != nil && strings.TrimSpace(binding.PoolSet) != "" {
 		set, ok := input.AtlasPoolSets[binding.PoolSet]
 		if !ok {
-			return nil, fmt.Errorf("capacity poolSet %q not found", binding.PoolSet)
-		}
-		capacitySet = &set
-		for i := range set.Pools {
-			pool := &set.Pools[i]
-			if pool.Name == binding.HomePool && pool.Enabled {
-				capacityHome = pool
-				break
+			if !input.AllowUnresolvedCapacity {
+				return nil, fmt.Errorf("capacity poolSet %q not found", binding.PoolSet)
 			}
-		}
-		if capacityHome == nil {
+		} else {
+			capacitySet = &set
 			for i := range set.Pools {
-				if set.Pools[i].Enabled {
-					capacityHome = &set.Pools[i]
+				pool := &set.Pools[i]
+				if pool.Name == binding.HomePool && pool.Enabled {
+					capacityHome = pool
 					break
 				}
 			}
-		}
-		if capacityHome == nil {
-			return nil, fmt.Errorf("capacity poolSet %q has no enabled pool", binding.PoolSet)
+			if capacityHome == nil {
+				for i := range set.Pools {
+					if set.Pools[i].Enabled {
+						capacityHome = &set.Pools[i]
+						break
+					}
+				}
+			}
+			if capacityHome == nil {
+				return nil, fmt.Errorf("capacity poolSet %q has no enabled pool", binding.PoolSet)
+			}
 		}
 	}
 
@@ -234,7 +243,12 @@ func Compile(ctx context.Context, input CompileInput) (*CompiledPartition, error
 	result.PartitionRevision = revisions.PartitionRevision(input.ConfigVersionID, result.IntentVersions)
 	if capacitySet != nil {
 		binding := part.Spec.Defaults.Capacity
+		// Keep the release identifier a valid Kubernetes label value (<=63
+		// chars, alphanumeric) because Guardian stamps it onto workload labels.
 		releaseHash := digest.ContentHash([]byte(result.PartitionRevision))
+		if len(releaseHash) > 32 {
+			releaseHash = releaseHash[:32]
+		}
 		for _, name := range order {
 			compiled := result.Intents[name]
 			if compiled == nil {

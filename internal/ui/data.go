@@ -29,6 +29,7 @@ import (
 	taskdomain "github.com/radryc/guardian/internal/domain/task"
 	"github.com/radryc/guardian/internal/historyquery"
 	"github.com/radryc/guardian/internal/orchestrator/common"
+	"github.com/radryc/guardian/internal/orchestrator/reconciler"
 	"github.com/radryc/guardian/internal/paths"
 	"github.com/radryc/guardian/pkg/guardianapi"
 	"go.opentelemetry.io/otel"
@@ -102,6 +103,7 @@ type PartitionSummary struct {
 type PartitionDetailResponse struct {
 	GeneratedAt   time.Time         `json:"generatedAt"`
 	CompilerError string            `json:"compilerError,omitempty"`
+	CompilerHint  string            `json:"compilerHint,omitempty"`
 	Partition     PartitionDocument `json:"partition"`
 	Health        PartitionHealth   `json:"health"`
 	Intents       []IntentDocument  `json:"intents"`
@@ -776,15 +778,23 @@ func (s *Server) loadPartitionData(ctx context.Context, partitionName string, in
 		return nil, err
 	}
 
-	compiled, compileErr := planner.Compile(ctx, planner.CompileInput{
-		PartitionName:    partitionName,
-		ConfigContent:    configContent,
-		IntentContents:   intentContents,
-		IntentVersionIDs: intentVersions,
-		IntentModTimes:   intentModTimes,
-		ConfigVersionID:  configInfo.VersionID,
-		CurrentOutputs:   common.IntentOutputs(intentStates),
-	})
+	atlasPoolSets, _, _, atlasErr := reconciler.LoadAtlasPoolSets(ctx, s.store, partitionManifest)
+	var compiled *planner.CompiledPartition
+	var compileErr error
+	if atlasErr != nil {
+		compileErr = fmt.Errorf("load Atlas capacity pool set: %w", atlasErr)
+	} else {
+		compiled, compileErr = planner.Compile(ctx, planner.CompileInput{
+			PartitionName:    partitionName,
+			ConfigContent:    configContent,
+			IntentContents:   intentContents,
+			IntentVersionIDs: intentVersions,
+			IntentModTimes:   intentModTimes,
+			ConfigVersionID:  configInfo.VersionID,
+			CurrentOutputs:   common.IntentOutputs(intentStates),
+			AtlasPoolSets:    atlasPoolSets,
+		})
+	}
 
 	latestDeployments := map[string]*DeploymentView{}
 	if includeLatestDeployments {
@@ -824,9 +834,11 @@ func (s *Server) loadPartitionData(ctx context.Context, partitionName string, in
 
 	health := buildPartitionHealth(intents, partitionState)
 	partitionOriginInfo := partitionOrigin(partitionLabels, intents)
+	compileErrorText := errorString(compileErr)
 	return &PartitionDetailResponse{
 		GeneratedAt:   time.Now().UTC(),
-		CompilerError: errorString(compileErr),
+		CompilerError: compileErrorText,
+		CompilerHint:  compilerErrorHint(compileErrorText),
 		Partition: PartitionDocument{
 			Manifest:          *partitionManifest,
 			ManifestVersionID: configInfo.VersionID,
@@ -841,6 +853,29 @@ func (s *Server) loadPartitionData(ctx context.Context, partitionName string, in
 		OriginDetail: partitionOriginInfo.Detail,
 		Assignments:  s.buildPartitionAssignments(ctx, partitionName, intents),
 	}, nil
+}
+
+func compilerErrorHint(message string) string {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(lower, "capacity poolset") && strings.Contains(lower, "not found"):
+		return "Seed or create the referenced Atlas CapacityPoolSet (for the chart: atlas.defaultPoolSet.enabled=true or run seed-atlas-default-poolset.sh), mirror /atlas/v1 to this Guardian store or set ATLAS_URL/ATLAS_TOKEN on guardiand, then reconcile the partition."
+	case strings.Contains(lower, "has no enabled pool"):
+		return "Enable at least one Kubernetes CapacityPool in the referenced CapacityPoolSet, or remove defaults.capacity from the partition."
+	case strings.Contains(lower, "guardian_atlas_pools_enabled"):
+		return "Set GUARDIAN_ATLAS_POOLS_ENABLED=true on guardiand (the Helm chart does this when atlas.enabled=true), then restart guardiand."
+	case strings.Contains(lower, "load atlas capacity pool set"):
+		return "Check ATLAS_URL/ATLAS_TOKEN and MonoFS connectivity from guardiand to the Atlas state store, then reconcile again."
+	case strings.Contains(lower, "conflicts with defaults.targetpusher"):
+		return "Remove defaults.targetPusher from the partition config, or add the atlas.strata.io/allow-capacity-override=true label to opt into a static target."
+	case strings.Contains(lower, "invalid") || strings.Contains(lower, "required") || strings.Contains(lower, "validation failed"):
+		return "Fix the referenced partition config or intent manifest at the path reported in the message, push the bundle again, and reconcile."
+	default:
+		return "Review the compiler message above, correct the partition config or intent/payload manifest, then re-push and reconcile the partition."
+	}
 }
 
 func (s *Server) loadPartitionHistory(ctx context.Context, partitionName string, opts PartitionHistoryOptions) (*PartitionHistoryResponse, error) {

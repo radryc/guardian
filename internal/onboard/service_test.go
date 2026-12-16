@@ -20,7 +20,7 @@ import (
 
 func newFakePusher(t *testing.T, descriptors []any, probes []probes.Result) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newPrivateHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v1/aws/onboarding":
 			_ = json.NewEncoder(w).Encode(map[string]any{"descriptors": descriptors})

@@ -334,8 +334,8 @@ func (e *SDKHelmEngine) renderChart(ctx context.Context, req HelmRenderRequest) 
 	}
 	manifestText := manifest.String()
 	if req.AtlasManaged {
-		if stripped, stripErr := stripAtlasManagedHelmReplicas(manifestText); stripErr == nil {
-			manifestText = stripped
+		if normalized, stripErr := normalizeAtlasManagedHelmManifest(manifestText, req.AtlasLabels); stripErr == nil {
+			manifestText = normalized
 		}
 	}
 	crds, err := chartCRDObjects(chrt)
@@ -384,19 +384,84 @@ func helmHookMetadata(hooks []*release.Hook) []HelmHook {
 	return out
 }
 
-// stripAtlasManagedHelmReplicas removes spec.replicas from workload objects in
-// a Helm-rendered manifest so Guardian's Helm diff/hash ignores Atlas-owned
-// live scaling.
-func stripAtlasManagedHelmReplicas(manifest string) (string, error) {
+// normalizeAtlasManagedHelmManifest removes spec.replicas from workload objects
+// so Guardian's Helm diff/hash ignores Atlas-owned live scaling, and merges
+// Atlas ownership labels into metadata and pod templates.
+func normalizeAtlasManagedHelmManifest(manifest string, labels map[string]string) (string, error) {
 	objects, err := parseManifestObjects(manifest)
 	if err != nil {
 		return "", err
 	}
+	mergeLabels := func(obj *unstructured.Unstructured, path ...string) {
+		if len(labels) == 0 {
+			return
+		}
+		existing, _, _ := unstructured.NestedMap(obj.Object, path...)
+		if existing == nil {
+			existing = map[string]any{}
+		}
+		for k, v := range labels {
+			existing[k] = v
+		}
+		_ = unstructured.SetNestedMap(obj.Object, existing, path...)
+	}
 	var out bytes.Buffer
 	for _, obj := range objects {
+		mergeLabels(obj, "metadata", "labels")
 		switch obj.GetKind() {
-		case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController":
+		case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController", "DaemonSet", "Job":
 			unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+			mergeLabels(obj, "spec", "template", "metadata", "labels")
+		case "CronJob":
+			mergeLabels(obj, "spec", "jobTemplate", "spec", "template", "metadata", "labels")
+		}
+		data, err := syaml.Marshal(obj.Object)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&out, "---\n%s\n", data)
+	}
+	return out.String(), nil
+}
+
+// normalizeAtlasManagedK8sManifest removes workload spec.replicas and merges
+// Atlas ownership labels into metadata and pod templates for raw Kubernetes
+// manifests. resolveReplicas decides whether a workload keeps a bootstrap
+// replica count on creation; returning keep=false omits spec.replicas so
+// server-side apply preserves Atlas-owned live scaling.
+func normalizeAtlasManagedK8sManifest(manifest string, labels map[string]string, resolveReplicas func(kind, namespace, name string, current any, has bool) (any, bool)) (string, error) {
+	objects, err := parseManifestObjects(manifest)
+	if err != nil {
+		return "", err
+	}
+	mergeLabels := func(obj *unstructured.Unstructured, path ...string) {
+		if len(labels) == 0 {
+			return
+		}
+		existing, _, _ := unstructured.NestedMap(obj.Object, path...)
+		if existing == nil {
+			existing = map[string]any{}
+		}
+		for k, v := range labels {
+			existing[k] = v
+		}
+		_ = unstructured.SetNestedMap(obj.Object, existing, path...)
+	}
+	var out bytes.Buffer
+	for _, obj := range objects {
+		mergeLabels(obj, "metadata", "labels")
+		switch obj.GetKind() {
+		case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController", "DaemonSet", "Job":
+			current, has, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "replicas")
+			unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+			if resolveReplicas != nil {
+				if replicas, keep := resolveReplicas(obj.GetKind(), obj.GetNamespace(), obj.GetName(), current, has); keep {
+					_ = unstructured.SetNestedField(obj.Object, replicas, "spec", "replicas")
+				}
+			}
+			mergeLabels(obj, "spec", "template", "metadata", "labels")
+		case "CronJob":
+			mergeLabels(obj, "spec", "jobTemplate", "spec", "template", "metadata", "labels")
 		}
 		data, err := syaml.Marshal(obj.Object)
 		if err != nil {

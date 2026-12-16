@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/radryc/guardian/internal/compiler/planner"
+	assetdomain "github.com/radryc/guardian/internal/domain/asset"
 	"github.com/radryc/guardian/internal/paths"
+	"github.com/radryc/guardian/internal/workloadguard"
 )
 
 // Validate compiles the bundle and checks that every provider-relative payload
@@ -29,6 +31,9 @@ func (b *Bundle) Validate() error {
 		IntentModTimes:   b.IntentModTimes,
 		ConfigVersionID:  "local-config",
 		CurrentOutputs:   map[string]map[string]string{},
+		// Local bundle loading has no store/atlasd context; deployed
+		// reconcilers still resolve and fail closed on missing pool sets.
+		AllowUnresolvedCapacity: true,
 	}); err != nil {
 		return err
 	}
@@ -40,8 +45,14 @@ func (b *Bundle) Validate() error {
 				if !strings.HasPrefix(logicalPath, partitionRoot) {
 					continue
 				}
-				if _, ok := b.ManagedFiles[logicalPath]; !ok {
+				content, ok := b.ManagedFiles[logicalPath]
+				if !ok {
 					return fmt.Errorf("intent %s asset %s payload %s references missing file %s", intentName, asset.Name, provider, logicalPath)
+				}
+				if asset.Type == assetdomain.TypeK8sResource {
+					if err := workloadguard.ValidateManifest(content); err != nil {
+						return fmt.Errorf("intent %s asset %s payload %s: %w", intentName, asset.Name, provider, err)
+					}
 				}
 			}
 		}

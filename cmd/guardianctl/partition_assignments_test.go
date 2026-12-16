@@ -41,7 +41,7 @@ spec:
 		t.Fatalf("seed: %v", err)
 	}
 	reg := registry.New(store)
-	if err := reg.PutPusher(ctx, &registry.Pusher{Name: "aws-111111111111", Account: "111111111111", Region: "us-east-1", ObservedAPIURL: "http://127.0.0.1:19090"}); err != nil {
+	if err := reg.PutPusher(ctx, &registry.Pusher{Name: "aws-111111111111", Account: "111111111111", Region: "us-east-1", ObservedAPIURL: "http://guardian-awsread:19090"}); err != nil {
 		t.Fatalf("pusher: %v", err)
 	}
 	if err := reg.PutRepo(ctx, &registry.Repo{

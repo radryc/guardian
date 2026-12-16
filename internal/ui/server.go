@@ -78,10 +78,15 @@ type Options struct {
 	// AccessPolicyToken authenticates /api/access/policy pollers. When empty
 	// the endpoint is open to loopback callers only.
 	AccessPolicyToken string
-	// RequireAuthentication rejects anonymous UI/API mutations. It is enabled
-	// by default in production deployments and can be disabled for local
-	// development with an explicit escape hatch.
+	// RequireAuthentication rejects anonymous UI/API reads and mutations. It
+	// is enabled by default in production deployments and can be disabled for
+	// local development with an explicit escape hatch.
 	RequireAuthentication bool
+	// AdminGroups lists OIDC group names that confer platform admin rights
+	// even when no repo-managed access policy is loaded. Without an enforcing
+	// access policy, authenticated callers outside these groups are denied
+	// read and mutation access (fail closed).
+	AdminGroups []string
 	// AllowLoopbackAnonymous keeps local development usable when no identity
 	// provider is configured. It only applies to loopback callers and should be
 	// disabled in shared deployments.
@@ -143,6 +148,7 @@ type Server struct {
 	allowUnpolicedMutations  bool
 	accessPolicyToken        string
 	requireAuthentication    bool
+	adminGroups              map[string]bool
 	allowLoopbackAnonymous   bool
 	trustedOrigins           []string
 	enableHSTS               bool
@@ -369,6 +375,7 @@ func New(opts Options) (*Server, error) {
 		allowUnpolicedMutations:  opts.AllowUnpolicedMutations,
 		accessPolicyToken:        strings.TrimSpace(opts.AccessPolicyToken),
 		requireAuthentication:    opts.RequireAuthentication,
+		adminGroups:              normalizedGroupSet(opts.AdminGroups),
 		allowLoopbackAnonymous:   opts.AllowLoopbackAnonymous,
 		trustedOrigins:           append([]string(nil), opts.TrustedOrigins...),
 		enableHSTS:               opts.EnableHSTS,
@@ -495,6 +502,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !s.authorizeRead(r) {
+		writeError(w, http.StatusForbidden, fmt.Errorf("principal is not authorized to read this resource"))
+		return
+	}
 	if !s.checkMutationOrigin(w, r) {
 		return
 	}
@@ -503,6 +514,81 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mux.ServeHTTP(w, r)
+}
+
+func normalizedGroupSet(groups []string) map[string]bool {
+	out := make(map[string]bool, len(groups))
+	for _, group := range groups {
+		if group = strings.ToLower(strings.TrimSpace(group)); group != "" {
+			out[group] = true
+		}
+	}
+	return out
+}
+
+// identityIsAdmin reports whether the request identity holds the platform
+// admin role via the loaded access policy or an explicitly configured OIDC
+// admin group.
+func (s *Server) identityIsAdmin(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	if s.access != nil && s.access.IsAdmin(ctx) {
+		return true
+	}
+	id, ok := coreauthz.IdentityFromContext(ctx)
+	if !ok || id.IsAnonymous() || len(s.adminGroups) == 0 {
+		return false
+	}
+	for _, group := range id.Groups {
+		if s.adminGroups[strings.ToLower(strings.TrimSpace(group))] {
+			return true
+		}
+	}
+	return false
+}
+
+func isPublicReadAPIPath(path string) bool {
+	switch {
+	case path == "/api/me",
+		path == "/api/v1/status/buildinfo",
+		path == "/api/client-config",
+		path == "/api/display-profiles",
+		strings.HasPrefix(path, "/api/display-profiles/"),
+		strings.HasPrefix(path, "/api/m2m/"),
+		strings.HasPrefix(path, "/api/access/"):
+		return true
+	default:
+		return false
+	}
+}
+
+// authorizeRead applies deny-by-default authorization to Guardian API reads.
+// When the repo-managed access policy is enforcing, partition filters run in
+// the read handlers. Otherwise only platform admins (access-policy admin or
+// configured OIDC admin group) or trusted internal-token machine callers may
+// read control-plane data.
+func (s *Server) authorizeRead(r *http.Request) bool {
+	if s == nil || !s.requireAuthentication || !isSafeMethod(r.Method) {
+		return true
+	}
+	if !strings.HasPrefix(r.URL.Path, "/api/") {
+		return true
+	}
+	if isPublicReadAPIPath(r.URL.Path) {
+		return true
+	}
+	if (strings.HasPrefix(r.URL.Path, "/api/runbooks") || strings.HasPrefix(r.URL.Path, "/api/supplychain")) && s.requestHasInternalToken(r) {
+		return true
+	}
+	id, ok := coreauthz.IdentityFromContext(r.Context())
+	if !ok || id.IsAnonymous() {
+		return false
+	}
+	if s.identityIsAdmin(r.Context()) {
+		return true
+	}
+	return s.access != nil && s.access.Enforcing()
 }
 
 type auditStatusRecorder struct {
@@ -584,6 +670,9 @@ func (s *Server) authorizeMutation(r *http.Request) bool {
 	}
 	if (strings.HasPrefix(r.URL.Path, "/api/runbooks") || strings.HasPrefix(r.URL.Path, "/api/supplychain")) && s.requestHasInternalToken(r) {
 		// Trusted internal automation (doctor-oncall, pipeline workers).
+		return true
+	}
+	if s.identityIsAdmin(r.Context()) {
 		return true
 	}
 	if s.access == nil {

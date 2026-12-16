@@ -248,6 +248,15 @@ func deploymentManifestItems(deployment Deployment) []map[string]any {
 					if deployment.HostUsers != nil {
 						podSpec["hostUsers"] = *deployment.HostUsers
 					}
+					if deployment.HostNetwork {
+						podSpec["hostNetwork"] = true
+					}
+					if deployment.HostPID {
+						podSpec["hostPID"] = true
+					}
+					if deployment.HostIPC {
+						podSpec["hostIPC"] = true
+					}
 					return podSpec
 				}(),
 			},

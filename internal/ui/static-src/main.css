@@ -332,6 +332,51 @@ body.diagnostics-open { overflow: hidden; }
   overflow: auto;
 }
 
+/* ── Compiler diagnostics ──────────────────────────── */
+.compiler-diagnostic {
+  margin: 8px 0 6px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in oklab, var(--strata-critical) 40%, transparent);
+  border-left: 3px solid var(--strata-critical);
+  border-radius: var(--strata-radius-sm);
+  background: color-mix(in oklab, var(--strata-critical) 8%, transparent);
+  display: grid;
+  gap: 5px;
+}
+.compiler-diagnostic-message {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px;
+  color: var(--strata-critical);
+  font-size: 12px;
+  font-weight: 600;
+}
+.compiler-diagnostic-text {
+  color: var(--strata-text);
+  font-family: var(--strata-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.compiler-diagnostic-action {
+  color: var(--strata-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.compiler-diagnostic-action strong { color: var(--strata-text); }
+.app-tile-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  color: var(--strata-critical);
+  font-size: 10px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
 /* ── Pills ─────────────────────────────────────────── */
 .pill {
   display: inline-flex;
@@ -1398,8 +1443,10 @@ body.diagnostics-open { overflow: hidden; }
   box-shadow: 0 4px 16px rgba(0,0,0,0.5);
   animation: toast-in 0.2s ease;
 }
-.toast.success { background: var(--strata-panel); border-color: color-mix(in oklab, var(--strata-healthy) 35%, transparent); color: var(--strata-healthy); }
-.toast.error   { background: var(--strata-panel); border-color: color-mix(in oklab, var(--strata-critical) 35%, transparent);  color: var(--strata-critical); }
+.toast.success, .toast.toast-success { background: var(--strata-panel); border-color: color-mix(in oklab, var(--strata-healthy) 35%, transparent); color: var(--strata-healthy); }
+.toast.error, .toast.toast-error     { background: var(--strata-panel); border-color: color-mix(in oklab, var(--strata-critical) 35%, transparent);  color: var(--strata-critical); }
+.toast.info, .toast.toast-info       { background: var(--strata-panel); border-color: color-mix(in oklab, var(--strata-accent) 35%, transparent); color: var(--strata-accent); }
+.toast.warning, .toast.toast-warning { background: var(--strata-panel); border-color: color-mix(in oklab, var(--strata-warning) 35%, transparent); color: var(--strata-warning); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 
 /* ── Refresh popover ────────────────────────────────── */
