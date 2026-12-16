@@ -176,6 +176,7 @@ func relPrefix(gitRoot, partitionDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	prefix = filepath.ToSlash(prefix)
 	if prefix == "." || strings.HasPrefix(prefix, "../") {
 		return "", fmt.Errorf("partition directory is outside the repository")
 	}
