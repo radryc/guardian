@@ -25,9 +25,11 @@ import (
 	"strings"
 
 	"github.com/radryc/guardian/internal/access"
+	bundlepkg "github.com/radryc/guardian/internal/bundle"
 	"github.com/radryc/guardian/internal/compiler/manifest"
 	assetdomain "github.com/radryc/guardian/internal/domain/asset"
 	intentdomain "github.com/radryc/guardian/internal/domain/intent"
+	"github.com/radryc/guardian/internal/hcldsl"
 	"github.com/radryc/guardian/internal/paths"
 	"github.com/radryc/guardian/internal/repoconfig"
 	"github.com/radryc/guardian/pkg/guardianapi"
@@ -391,7 +393,7 @@ func hasPartitionManifest(ctx context.Context, source Source, partition string, 
 		if entry.IsDir {
 			continue
 		}
-		if entry.Name == "partition.yaml" || entry.Name == "config.yaml" {
+		if entry.Name == "partition.yaml" || entry.Name == "config.yaml" || entry.Name == "partition.hcl" {
 			return true
 		}
 	}
@@ -413,10 +415,31 @@ func collectPartition(ctx context.Context, source Source, partition, root, repoN
 	writes := make([]guardianapi.PathWrite, 0, 10)
 	warnings := make([]string, 0)
 
+	hclMode := hasHCLPartitionManifest(entries)
+	if hclMode {
+		for _, entry := range entries {
+			if !entry.IsDir && (entry.Name == "partition.yaml" || entry.Name == "config.yaml") {
+				return nil, nil, fmt.Errorf("partition %s mixes partition.hcl with %s; use one manifest format", partition, entry.Name)
+			}
+		}
+		hclWrites, hclWarnings, err := collectHCLManifestWrites(ctx, source, root, partition)
+		if err != nil {
+			return nil, nil, err
+		}
+		writes = append(writes, hclWrites...)
+		warnings = append(warnings, hclWarnings...)
+	}
+
 	for _, entry := range entries {
 		if entry.IsDir {
 			switch entry.Name {
 			case "intents":
+				if hclMode {
+					if err := rejectMixedHCLIntents(ctx, source, root, partition); err != nil {
+						return nil, nil, err
+					}
+					continue
+				}
 				intentWrites, intentWarnings, err := collectIntents(ctx, source, root, partition)
 				if err != nil {
 					return nil, nil, err
@@ -435,6 +458,9 @@ func collectPartition(ctx context.Context, source Source, partition, root, repoN
 			default:
 				warnings = append(warnings, fmt.Sprintf("partition %s: ignoring unsupported directory %s", partition, entry.Name))
 			}
+			continue
+		}
+		if hclMode && isHCLSourceFileName(entry.Name) {
 			continue
 		}
 		switch entry.Name {
@@ -486,6 +512,138 @@ func collectPartition(ctx context.Context, source Source, partition, root, repoN
 		}
 	}
 	return writes, warnings, nil
+}
+
+func hasHCLPartitionManifest(entries []Entry) bool {
+	for _, entry := range entries {
+		if !entry.IsDir && entry.Name == "partition.hcl" {
+			return true
+		}
+	}
+	return false
+}
+
+func isHCLSourceFileName(name string) bool {
+	if name == "partition.hcl" || strings.HasSuffix(name, ".hcl") || strings.HasSuffix(name, ".tfvars") || strings.HasSuffix(name, ".tfvars.json") {
+		return true
+	}
+	base := strings.ToLower(name)
+	return strings.HasSuffix(base, ".auto.tfvars")
+}
+
+func rejectMixedHCLIntents(ctx context.Context, source Source, repoRoot, partition string) error {
+	entries, err := source.ListDir(ctx, repoRoot+"/intents")
+	if err != nil {
+		if isNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir {
+			continue
+		}
+		lower := strings.ToLower(entry.Name)
+		if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
+			return fmt.Errorf("partition %s mixes HCL manifests with YAML intent %s; use one manifest format", partition, entry.Name)
+		}
+	}
+	return nil
+}
+
+func collectHCLManifestWrites(ctx context.Context, source Source, repoRoot, partition string) ([]guardianapi.PathWrite, []string, error) {
+	tmpDir, err := os.MkdirTemp("", "guardian-repo-hcl-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+	if err := materializeSourceTree(ctx, source, repoRoot, tmpDir); err != nil {
+		return nil, nil, err
+	}
+	compiled, err := hcldsl.CompileDir(tmpDir, hcldsl.Options{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("compile HCL bundle: %w", err)
+	}
+	part, configContent, err := bundlepkg.NormalizePartitionManifest(compiled.PartitionYAML, repoRoot+"/partition.hcl")
+	if err != nil {
+		return nil, nil, err
+	}
+	if part.Metadata.Name != partition {
+		return nil, nil, fmt.Errorf("metadata.name %q does not match directory %q", part.Metadata.Name, partition)
+	}
+	writes := []guardianapi.PathWrite{{
+		LogicalPath: paths.PartitionConfig(partition),
+		Content:     configContent,
+	}}
+	names := make([]string, 0, len(compiled.IntentYAML))
+	for name := range compiled.IntentYAML {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	sourcePath := func(name string) string {
+		if src := compiled.IntentSources[name]; src != "" {
+			return repoRoot + "/" + src
+		}
+		return repoRoot + "/intents/" + name + ".hcl"
+	}
+	knownIntents := make([]string, 0, len(names))
+	for _, name := range names {
+		parsed, _, err := bundlepkg.NormalizeIntentManifest(compiled.IntentYAML[name], sourcePath(name), nil)
+		if err != nil {
+			return nil, nil, fmt.Errorf("intent %s: %w", name, err)
+		}
+		knownIntents = append(knownIntents, parsed.Metadata.Name)
+	}
+	for _, name := range names {
+		parsed, content, err := bundlepkg.NormalizeIntentManifest(compiled.IntentYAML[name], sourcePath(name), knownIntents)
+		if err != nil {
+			return nil, nil, fmt.Errorf("intent %s: %w", name, err)
+		}
+		if err := paths.ValidateIntentName(parsed.Metadata.Name); err != nil {
+			return nil, nil, fmt.Errorf("intent %s: %w", name, err)
+		}
+		if err := rejectInlineSecretValues(parsed); err != nil {
+			return nil, nil, fmt.Errorf("intent %s: %w", parsed.Metadata.Name, err)
+		}
+		writes = append(writes, guardianapi.PathWrite{
+			LogicalPath: paths.IntentManifest(partition, parsed.Metadata.Name),
+			Content:     content,
+		})
+	}
+	return writes, nil, nil
+}
+
+func materializeSourceTree(ctx context.Context, source Source, repoDir, localDir string) error {
+	entries, err := source.ListDir(ctx, repoDir)
+	if err != nil {
+		if isNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name == "secrets" || entry.Name == ".state" || entry.Name == ".git" {
+			continue
+		}
+		if entry.IsDir {
+			subLocal := filepath.Join(localDir, entry.Name)
+			if err := os.MkdirAll(subLocal, 0o755); err != nil {
+				return err
+			}
+			if err := materializeSourceTree(ctx, source, path.Join(repoDir, entry.Name), subLocal); err != nil {
+				return err
+			}
+			continue
+		}
+		raw, err := source.ReadFile(ctx, path.Join(repoDir, entry.Name))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(localDir, entry.Name), raw, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func collectIntents(ctx context.Context, source Source, partitionRoot, partition string) ([]guardianapi.PathWrite, []string, error) {

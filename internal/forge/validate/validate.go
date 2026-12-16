@@ -117,7 +117,10 @@ func classifyLoadError(ref workspace.PartitionRef, err error) diagnostic.Diagnos
 	switch {
 	case strings.Contains(message, "parse partition") || strings.Contains(message, "parse intent"):
 		d.Code = "FGE1001"
-		d.Hint = "fix the YAML syntax at the reported line"
+		d.Hint = "fix the manifest syntax at the reported line"
+	case strings.Contains(message, ".hcl") || strings.Contains(message, "HCL bundle"):
+		d.Code = "FGE1001"
+		d.Hint = "fix the HCL syntax or schema at the reported file:line,column"
 	case strings.Contains(message, "duplicate intent metadata.name"):
 		d.Code = "FGE2005"
 		d.Hint = "intent metadata.name must be unique within a partition"
