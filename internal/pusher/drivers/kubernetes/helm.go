@@ -39,13 +39,14 @@ type HelmRenderResult struct {
 
 // HelmRenderRequest contains everything needed to render one release.
 type HelmRenderRequest struct {
-	Chart       assetdefs.HelmChartSpec
-	ChartData   []byte
-	ReleaseName string
-	Namespace   string
-	Values      map[string]any
-	Hooks       bool
-	CRDs        string
+	Chart        assetdefs.HelmChartSpec
+	ChartData    []byte
+	ReleaseName  string
+	Namespace    string
+	Values       map[string]any
+	Hooks        bool
+	CRDs         string
+	AtlasManaged bool
 }
 
 // HelmApplyRequest describes an install/upgrade operation.
@@ -352,11 +353,12 @@ func (d *HelmReleaseDriver) buildRequest(ctx context.Context, in registry.AssetI
 	redactor := newHelmRedactor()
 	namespace := helmReleaseNamespace(in, spec)
 	req := HelmRenderRequest{
-		Chart:       spec.Chart,
-		ReleaseName: spec.ReleaseName,
-		Namespace:   namespace,
-		Hooks:       spec.Hooks,
-		CRDs:        helmCRDPolicy(spec),
+		Chart:        spec.Chart,
+		ReleaseName:  spec.ReleaseName,
+		Namespace:    namespace,
+		Hooks:        spec.Hooks,
+		CRDs:         helmCRDPolicy(spec),
+		AtlasManaged: atlasManaged(in),
 	}
 	if path := strings.TrimSpace(spec.Chart.Path); path != "" {
 		if in.Store == nil {

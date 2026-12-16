@@ -175,6 +175,11 @@ func PartitionDeletion(partition string) string {
 	return normalize(PartitionRoot(partition), ".deletion.json")
 }
 
+// AtlasPoolSet and AtlasPool point at the Atlas MonoFS state mirrored into the
+// Guardian store for CapacityPoolSet resolution.
+func AtlasPoolSet(name string) string { return normalize("/atlas/v1/poolsets", name+".yaml") }
+func AtlasPool(name string) string    { return normalize("/atlas/v1/pools", name+".yaml") }
+
 func StateRoot(partition string) string { return normalize(PartitionRoot(partition), ".state") }
 
 func StateIntentsDir(partition string) string { return normalize(StateRoot(partition), "intents") }

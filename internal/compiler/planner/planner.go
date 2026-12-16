@@ -28,6 +28,20 @@ type CompiledPartition struct {
 	Intents           map[string]*CompiledIntent
 }
 
+type CapacityPool struct {
+	Name        string `yaml:"name" json:"name"`
+	Cloud       string `yaml:"cloud" json:"cloud"`
+	Region      string `yaml:"region" json:"region"`
+	PusherRef   string `yaml:"pusherRef" json:"pusherRef"`
+	ClusterName string `yaml:"clusterName" json:"clusterName"`
+	Enabled     bool   `yaml:"enabled" json:"enabled"`
+}
+
+type CapacityPoolSet struct {
+	Name  string         `yaml:"name" json:"name"`
+	Pools []CapacityPool `yaml:"pools" json:"pools"`
+}
+
 type CompiledIntent struct {
 	Name            string
 	Spec            *intentdomain.Intent
@@ -37,16 +51,23 @@ type CompiledIntent struct {
 	AssetVersions   map[string]string
 	AssetOrder      []string
 	OutputRefs      []resolver.OutputRef
+	CapacityPoolSet string
+	CapacityTargets []partitiondomain.CapacityTarget
+	OutOfSyncPools  map[string]bool
+	ReleaseHash     string
 }
 
 type CompileInput struct {
-	PartitionName    string
-	ConfigContent    []byte
-	IntentContents   map[string][]byte
-	IntentVersionIDs map[string]string
-	IntentModTimes   map[string]time.Time
-	ConfigVersionID  string
-	CurrentOutputs   map[string]map[string]string
+	PartitionName      string
+	ConfigContent      []byte
+	IntentContents     map[string][]byte
+	IntentVersionIDs   map[string]string
+	IntentModTimes     map[string]time.Time
+	ConfigVersionID    string
+	CurrentOutputs     map[string]map[string]string
+	AtlasPoolSets      map[string]CapacityPoolSet
+	UnreachablePushers map[string]bool
+	UnreachablePools   map[string]bool
 }
 
 func Compile(ctx context.Context, input CompileInput) (*CompiledPartition, error) {
@@ -68,6 +89,34 @@ func Compile(ctx context.Context, input CompileInput) (*CompiledPartition, error
 	}
 	if err := validator.ValidatePartition(part); err != nil {
 		return nil, err
+	}
+
+	var capacitySet *CapacityPoolSet
+	var capacityHome *CapacityPool
+	if binding := part.Spec.Defaults.Capacity; binding != nil && strings.TrimSpace(binding.PoolSet) != "" {
+		set, ok := input.AtlasPoolSets[binding.PoolSet]
+		if !ok {
+			return nil, fmt.Errorf("capacity poolSet %q not found", binding.PoolSet)
+		}
+		capacitySet = &set
+		for i := range set.Pools {
+			pool := &set.Pools[i]
+			if pool.Name == binding.HomePool && pool.Enabled {
+				capacityHome = pool
+				break
+			}
+		}
+		if capacityHome == nil {
+			for i := range set.Pools {
+				if set.Pools[i].Enabled {
+					capacityHome = &set.Pools[i]
+					break
+				}
+			}
+		}
+		if capacityHome == nil {
+			return nil, fmt.Errorf("capacity poolSet %q has no enabled pool", binding.PoolSet)
+		}
 	}
 
 	names := make([]string, 0, len(input.IntentContents))
@@ -98,6 +147,17 @@ func Compile(ctx context.Context, input CompileInput) (*CompiledPartition, error
 		}
 		if err := ApplyValues(part.Spec.Values, parsed); err != nil {
 			return nil, fmt.Errorf("intent %s values: %w", parsed.Metadata.Name, err)
+		}
+		if capacityHome != nil {
+			if strings.TrimSpace(parsed.Spec.TargetPusher) == "" {
+				parsed.Spec.TargetPusher = capacityHome.PusherRef
+			}
+			if strings.TrimSpace(parsed.Spec.Target.Cluster) == "" {
+				parsed.Spec.Target.Cluster = capacityHome.ClusterName
+			}
+			if strings.TrimSpace(parsed.Spec.Target.Region) == "" && capacityHome.Region != "" {
+				parsed.Spec.Target.Region = capacityHome.Region
+			}
 		}
 		if err := validator.ValidateIntent(parsed, names, nil); err != nil {
 			return nil, fmt.Errorf("intent %s invalid: %w", parsed.Metadata.Name, err)
@@ -172,7 +232,66 @@ func Compile(ctx context.Context, input CompileInput) (*CompiledPartition, error
 	}
 	result.IntentOrder = order
 	result.PartitionRevision = revisions.PartitionRevision(input.ConfigVersionID, result.IntentVersions)
+	if capacitySet != nil {
+		binding := part.Spec.Defaults.Capacity
+		releaseHash := digest.ContentHash([]byte(result.PartitionRevision))
+		for _, name := range order {
+			compiled := result.Intents[name]
+			if compiled == nil {
+				continue
+			}
+			compiled.CapacityPoolSet = capacitySet.Name
+			compiled.ReleaseHash = releaseHash
+			compiled.OutOfSyncPools = map[string]bool{}
+			for _, pool := range capacitySet.Pools {
+				target := partitiondomain.CapacityTarget{
+					Pool:        pool.Name,
+					PoolSet:     capacitySet.Name,
+					PusherRef:   pool.PusherRef,
+					ClusterName: pool.ClusterName,
+					Region:      pool.Region,
+					Cloud:       pool.Cloud,
+					Home:        pool.Name == capacityHome.Name,
+					ReleaseHash: releaseHash,
+					Labels: map[string]string{
+						"atlas.strata.io/managed":         "true",
+						"atlas.strata.io/pool-set":        capacitySet.Name,
+						"atlas.strata.io/pool":            pool.Name,
+						"guardian.strata.io/release-hash": releaseHash,
+					},
+				}
+				if target.Home {
+					target.Labels["atlas.strata.io/home"] = "true"
+				} else {
+					minWarm := 0
+					if binding.MinWarmPerSpillPool != nil {
+						minWarm = *binding.MinWarmPerSpillPool
+					}
+					target.Labels["atlas.strata.io/bootstrap-replicas"] = fmt.Sprintf("%d", minWarm)
+				}
+				if !pool.Enabled || input.UnreachablePushers[pool.PusherRef] || input.UnreachablePools[pool.Name] {
+					target.OutOfSync = true
+					target.Labels["guardian.strata.io/out-of-sync"] = "true"
+					compiled.OutOfSyncPools[pool.Name] = true
+				}
+				compiled.CapacityTargets = append(compiled.CapacityTargets, target)
+			}
+		}
+	}
 	return result, nil
+}
+
+// ReachableCapacityTargets returns only targets that are currently reachable
+// (OutOfSync targets are skipped so one bad cluster never blocks a partition
+// deploy).
+func ReachableCapacityTargets(targets []partitiondomain.CapacityTarget) []partitiondomain.CapacityTarget {
+	out := make([]partitiondomain.CapacityTarget, 0, len(targets))
+	for _, target := range targets {
+		if !target.OutOfSync && strings.TrimSpace(target.PusherRef) != "" {
+			out = append(out, target)
+		}
+	}
+	return out
 }
 
 func resolvePartition(part *partitiondomain.Partition) error {
@@ -180,7 +299,7 @@ func resolvePartition(part *partitiondomain.Partition) error {
 		return nil
 	}
 	vals := part.Spec.Values
-	strings := []*string{
+	fields := []*string{
 		&part.Spec.DeletionPolicy,
 		&part.Spec.Reconciliation.Mode,
 		&part.Spec.Reconciliation.Interval,
@@ -196,7 +315,15 @@ func resolvePartition(part *partitiondomain.Partition) error {
 		&part.Spec.Defaults.Probes.Interval,
 		&part.Spec.Defaults.Probes.Timeout,
 	}
-	for _, field := range strings {
+	if part.Spec.Defaults.Capacity != nil {
+		fields = append(fields,
+			&part.Spec.Defaults.Capacity.PoolSet,
+			&part.Spec.Defaults.Capacity.HomePool,
+			&part.Spec.Defaults.Capacity.Strategy,
+			&part.Spec.Defaults.Capacity.VersionSkewPolicy,
+		)
+	}
+	for _, field := range fields {
 		resolved, err := values.ResolveString(*field, vals)
 		if err != nil {
 			return err

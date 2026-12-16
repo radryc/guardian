@@ -38,6 +38,11 @@ type Task struct {
 	Assets       []AbstractAsset   `json:"assets"`
 	ForceApply   bool              `json:"forceApply,omitempty"`
 	CreatedAt    time.Time         `json:"createdAt"`
+	// Atlas capacity fan-out metadata.
+	Labels          map[string]string `json:"labels,omitempty"`
+	CapacityPoolSet string            `json:"capacityPoolSet,omitempty"`
+	CapacityPool    string            `json:"capacityPool,omitempty"`
+	ReleaseHash     string            `json:"releaseHash,omitempty"`
 }
 
 type AbstractAsset struct {

@@ -132,10 +132,17 @@ func (p *Processor) ProcessResult(ctx context.Context, result *taskdomain.TaskRe
 	// Capture the snapshot this result started from. Writes below merge their
 	// changes onto the latest state so concurrent observation updates survive.
 	base := statedomain.CloneIntentState(state)
+	capacityPool := ""
+	for pool, ct := range state.CapacityTasks {
+		if ct.TaskID == result.TaskID && (ct.Pusher == "" || ct.Pusher == result.Pusher) {
+			capacityPool = pool
+			break
+		}
+	}
 	// Skip stale results: if the intent's last task ID no longer matches this
 	// result (e.g. a newer task was already queued), this result is outdated.
-	// An empty LastTaskID is still verified against the queued task below.
-	if state.LastTaskID != "" && state.LastTaskID != result.TaskID {
+	// Capacity fan-out tasks are tracked individually in CapacityTasks.
+	if capacityPool == "" && state.LastTaskID != "" && state.LastTaskID != result.TaskID {
 		log.Printf("results: skipping stale result task=%s (current task=%s) for %s/%s", result.TaskID, state.LastTaskID, result.Partition, result.Intent)
 		p.cleanupQueueArtifacts(ctx, result.Pusher, result.TaskID)
 		span.SetStatus(codes.Ok, "stale")
@@ -151,10 +158,13 @@ func (p *Processor) ProcessResult(ctx context.Context, result *taskdomain.TaskRe
 	if err := validateTaskResult(taskFile, result); err != nil {
 		return fail(err)
 	}
-	if state.TargetPusher != "" && result.Pusher != state.TargetPusher {
+	if capacityPool == "" && state.TargetPusher != "" && result.Pusher != state.TargetPusher {
 		return fail(fmt.Errorf("result pusher %q does not match intent target pusher %q", result.Pusher, state.TargetPusher))
 	}
 	redactResultSecrets(taskFile, result)
+	if capacityPool != "" {
+		return p.handleCapacityResult(ctx, base, state, result, capacityPool)
+	}
 
 	switch result.Op {
 	case taskdomain.OpCheck:
@@ -562,6 +572,83 @@ func (p *Processor) ProcessResult(ctx context.Context, result *taskdomain.TaskRe
 	default:
 		return fail(fmt.Errorf("unsupported result operation %q", result.Op))
 	}
+}
+
+func (p *Processor) handleCapacityResult(ctx context.Context, base, state *statedomain.IntentState, result *taskdomain.TaskResult, pool string) error {
+	ct := state.CapacityTasks[pool]
+	delete(state.CapacityTasks, pool)
+	if state.OutOfSyncPools == nil {
+		state.OutOfSyncPools = map[string]bool{}
+	}
+	if result.Status == taskdomain.ResultFailed {
+		state.OutOfSyncPools[pool] = true
+		state.LastError = result.Error
+		ct.LastError = result.Error
+		ct.Status = "Failed"
+		ct.UpdatedAt = result.FinishedAt
+		state.CapacityTasks[pool] = ct
+		if len(state.CapacityTasks) == 0 || allCapacityTasksDone(state.CapacityTasks) {
+			switch result.Op {
+			case taskdomain.OpCheck:
+				state.Status = statedomain.StatusCheckFailed
+			case taskdomain.OpDiff:
+				state.Status = statedomain.StatusDiffFailed
+			default:
+				state.Status = statedomain.StatusApplyFailed
+			}
+		}
+		if err := p.persistIntentState(ctx, base, state); err != nil {
+			return err
+		}
+		msg := fmt.Sprintf("capacity task failed on pool %s", pool)
+		_ = p.dispatcher.WriteEvent(ctx, &historydomain.EventRecord{
+			Partition: result.Partition,
+			Intent:    result.Intent,
+			Type:      "task.failed",
+			Message:   msg,
+			TaskID:    result.TaskID,
+			Details:   map[string]string{"op": string(result.Op), "pool": pool, "error": derefErr(result.Error)},
+		})
+		p.cleanupQueueArtifacts(ctx, result.Pusher, result.TaskID)
+		return nil
+	}
+	delete(state.OutOfSyncPools, pool)
+	if result.Outputs != nil {
+		if state.Outputs == nil {
+			state.Outputs = map[string]string{}
+		}
+		for k, v := range result.Outputs {
+			state.Outputs[k] = v
+		}
+	}
+	if len(state.CapacityTasks) > 0 {
+		state.Status = statedomain.StatusApplying
+		if result.Op == taskdomain.OpDiff || result.Op == taskdomain.OpCheck {
+			state.Status = common.QueuedStatus(state.Status, taskdomain.OpApply)
+		}
+	} else {
+		state.Status = statedomain.StatusHealthy
+		state.LastError = nil
+		if result.Op == taskdomain.OpApply {
+			state.LastAppliedSpecHash = state.IntentSpecHash
+			state.Drift = &taskdomain.DriftReport{Status: "InSync", Summary: "capacity fan-out apply completed"}
+			state.Health = result.Health
+		}
+	}
+	if err := p.persistIntentState(ctx, base, state); err != nil {
+		return err
+	}
+	p.cleanupQueueArtifacts(ctx, result.Pusher, result.TaskID)
+	return nil
+}
+
+func allCapacityTasksDone(tasks map[string]statedomain.CapacityTaskState) bool {
+	for _, ct := range tasks {
+		if ct.Status != "Failed" {
+			return false
+		}
+	}
+	return len(tasks) > 0
 }
 
 func validateResultIdentity(result *taskdomain.TaskResult) error {

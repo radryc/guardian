@@ -72,7 +72,7 @@ func Discover(root string) ([]PartitionRef, error) {
 }
 
 func hasPartitionConfig(dir string) bool {
-	for _, name := range []string{"config.yaml", "partition.yaml"} {
+	for _, name := range []string{"config.yaml", "partition.yaml", "partition.hcl"} {
 		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
 			return true
 		}

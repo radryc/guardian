@@ -57,9 +57,34 @@ type ReconciliationSpec struct {
 	JitterPercent int    `yaml:"jitterPercent,omitempty" json:"jitterPercent,omitempty"`
 }
 
+type CapacityBinding struct {
+	PoolSet             string  `yaml:"poolSet,omitempty" json:"poolSet,omitempty"`
+	HomePool            string  `yaml:"homePool,omitempty" json:"homePool,omitempty"`
+	Strategy            string  `yaml:"strategy,omitempty" json:"strategy,omitempty"`
+	MinWarmPerSpillPool *int    `yaml:"minWarmPerSpillPool,omitempty" json:"minWarmPerSpillPool,omitempty"`
+	MaxHourlySpendUSD   float64 `yaml:"maxHourlySpendUsd,omitempty" json:"maxHourlySpendUsd,omitempty"`
+	VersionSkewPolicy   string  `yaml:"versionSkewPolicy,omitempty" json:"versionSkewPolicy,omitempty"`
+}
+
+// CapacityTarget is a resolved Kubernetes pool target for a Guardian
+// Partition bound to an Atlas CapacityPoolSet.
+type CapacityTarget struct {
+	Pool        string            `yaml:"pool" json:"pool"`
+	PoolSet     string            `yaml:"poolSet" json:"poolSet"`
+	PusherRef   string            `yaml:"pusherRef" json:"pusherRef"`
+	ClusterName string            `yaml:"clusterName" json:"clusterName"`
+	Region      string            `yaml:"region,omitempty" json:"region,omitempty"`
+	Cloud       string            `yaml:"cloud,omitempty" json:"cloud,omitempty"`
+	Home        bool              `yaml:"home,omitempty" json:"home,omitempty"`
+	OutOfSync   bool              `yaml:"outOfSync,omitempty" json:"outOfSync,omitempty"`
+	Labels      map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"`
+	ReleaseHash string            `yaml:"releaseHash,omitempty" json:"releaseHash,omitempty"`
+}
+
 type PartitionDefaults struct {
 	TargetPusher  string                 `yaml:"targetPusher,omitempty" json:"targetPusher,omitempty"`
 	Target        targetdomain.Placement `yaml:"target,omitempty" json:"target,omitempty"`
+	Capacity      *CapacityBinding       `yaml:"capacity,omitempty" json:"capacity,omitempty"`
 	Observability ObservabilityDefaults  `yaml:"observability,omitempty" json:"observability,omitempty"`
 	Probes        ProbeDefaults          `yaml:"probes,omitempty" json:"probes,omitempty"`
 }

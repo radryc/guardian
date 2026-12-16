@@ -186,6 +186,7 @@ func cloneDeployment(in Deployment) Deployment {
 		PodFailurePodName:  in.PodFailurePodName,
 		ServiceAccountName: in.ServiceAccountName,
 		HostUsers:          in.HostUsers,
+		AllowZeroReplicas:  in.AllowZeroReplicas,
 	}
 }
 

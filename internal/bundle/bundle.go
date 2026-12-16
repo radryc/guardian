@@ -18,6 +18,7 @@ import (
 	"time"
 
 	intentdomain "github.com/radryc/guardian/internal/domain/intent"
+	"github.com/radryc/guardian/internal/hcldsl"
 	"github.com/radryc/guardian/internal/paths"
 )
 
@@ -30,6 +31,9 @@ type Bundle struct {
 	IntentModTimes  map[string]time.Time
 	ManagedFiles    map[string][]byte
 	IntentManifests map[string]*intentdomain.Intent
+	// HCLSourceFiles maps a canonical managed logical path to its
+	// bundle-relative HCL source path for HCL bundles. Nil for YAML bundles.
+	HCLSourceFiles map[string]string
 }
 
 // IntentFile is one intent manifest read from disk.
@@ -50,6 +54,10 @@ type Options struct {
 	// state so the pushed bundle is self-contained. When nil, contents are
 	// used verbatim.
 	ResolveIntentRefs func(dir string, files []IntentFile) error
+
+	// HCLVarFiles are extra tfvars files for HCL bundles. Vars override them.
+	HCLVarFiles []string
+	HCLVars     map[string]any
 }
 
 // Load reads a partition directory. config.yaml is preferred over
@@ -61,6 +69,14 @@ func Load(dir string, opts Options) (*Bundle, error) {
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", dir)
+	}
+
+	isHCL, err := hcldsl.HasBundle(dir)
+	if err != nil {
+		return nil, err
+	}
+	if isHCL {
+		return loadHCL(dir, opts)
 	}
 
 	configPath := filepath.Join(dir, "config.yaml")

@@ -100,6 +100,8 @@ type Deployment struct {
 	PodFailurePodName  string // non-empty when CrashLoopBackOff is true; name of the failing pod
 	ServiceAccountName string
 	HostUsers          *bool
+	// AllowZeroReplicas lets Atlas-managed spillover pools bootstrap at 0.
+	AllowZeroReplicas bool
 }
 
 type Service struct {

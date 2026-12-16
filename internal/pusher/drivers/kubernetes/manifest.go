@@ -147,7 +147,7 @@ func deploymentManifestItems(deployment Deployment) []map[string]any {
 	}
 	selector := selectorForLabels(deployment.Labels)
 	replicas := deployment.Replicas
-	if replicas < 1 {
+	if replicas < 1 && !deployment.AllowZeroReplicas {
 		replicas = 1
 	}
 	containerSpec := map[string]any{

@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"time"
 
+	partitiondomain "github.com/radryc/guardian/internal/domain/partition"
 	targetdomain "github.com/radryc/guardian/internal/domain/target"
 	taskdomain "github.com/radryc/guardian/internal/domain/task"
 )
@@ -70,6 +71,11 @@ type IntentState struct {
 	DeploymentRevision  string                                  `json:"deploymentRevision"`
 	TargetPusher        string                                  `json:"targetPusher"`
 	Target              targetdomain.Placement                  `json:"target,omitempty"`
+	CapacityPoolSet     string                                  `json:"capacityPoolSet,omitempty"`
+	CapacityTargets     []partitiondomain.CapacityTarget        `json:"capacityTargets,omitempty"`
+	CapacityTasks       map[string]CapacityTaskState            `json:"capacityTasks,omitempty"`
+	OutOfSyncPools      map[string]bool                         `json:"outOfSyncPools,omitempty"`
+	Labels              map[string]string                       `json:"labels,omitempty"`
 	Joins               []string                                `json:"joins"`
 	AssetVersionIDs     map[string]string                       `json:"assetVersionIDs"`
 	AssetVersions       map[string]string                       `json:"assetVersions,omitempty"`
@@ -95,6 +101,15 @@ type IntentState struct {
 // provider inventory (CloudFormation, Cloud Asset Inventory, or Kubernetes).
 // AssetName is the synthetic Guardian asset name shown in the UI; it is stable
 // for a given logical ID. CfnType holds the provider resource type.
+type CapacityTaskState struct {
+	TaskID    string    `json:"taskId"`
+	Pusher    string    `json:"pusher"`
+	Pool      string    `json:"pool,omitempty"`
+	Status    string    `json:"status,omitempty"`
+	LastError *string   `json:"lastError,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+}
+
 type ResourceObservation struct {
 	LogicalID string   `json:"logicalId"`
 	CfnType   string   `json:"cfnType"`
@@ -195,6 +210,23 @@ func CloneIntentState(in *IntentState) *IntentState {
 	}
 	out := *in
 	out.Joins = append([]string(nil), in.Joins...)
+	out.CapacityTargets = append([]partitiondomain.CapacityTarget(nil), in.CapacityTargets...)
+	for i := range out.CapacityTargets {
+		out.CapacityTargets[i].Labels = CloneStringMap(in.CapacityTargets[i].Labels)
+	}
+	if in.OutOfSyncPools != nil {
+		out.OutOfSyncPools = map[string]bool{}
+		for k, v := range in.OutOfSyncPools {
+			out.OutOfSyncPools[k] = v
+		}
+	}
+	out.Labels = CloneStringMap(in.Labels)
+	if in.CapacityTasks != nil {
+		out.CapacityTasks = map[string]CapacityTaskState{}
+		for k, v := range in.CapacityTasks {
+			out.CapacityTasks[k] = v
+		}
+	}
 	out.AssetVersionIDs = CloneStringMap(in.AssetVersionIDs)
 	out.AssetVersions = CloneStringMap(in.AssetVersions)
 	out.Outputs = CloneStringMap(in.Outputs)
@@ -272,6 +304,40 @@ func MergeIntentState(dst, base, incoming *IntentState) {
 	}
 	if incoming.Target != base.Target {
 		dst.Target = incoming.Target
+	}
+	if incoming.CapacityPoolSet != base.CapacityPoolSet {
+		dst.CapacityPoolSet = incoming.CapacityPoolSet
+	}
+	if !reflect.DeepEqual(incoming.CapacityTargets, base.CapacityTargets) {
+		dst.CapacityTargets = append([]partitiondomain.CapacityTarget(nil), incoming.CapacityTargets...)
+		for i := range dst.CapacityTargets {
+			dst.CapacityTargets[i].Labels = CloneStringMap(incoming.CapacityTargets[i].Labels)
+		}
+	}
+	if !reflect.DeepEqual(incoming.CapacityTasks, base.CapacityTasks) {
+		if incoming.CapacityTasks == nil {
+			dst.CapacityTasks = nil
+		} else {
+			merged := map[string]CapacityTaskState{}
+			for k, v := range incoming.CapacityTasks {
+				merged[k] = v
+			}
+			dst.CapacityTasks = merged
+		}
+	}
+	if !reflect.DeepEqual(incoming.OutOfSyncPools, base.OutOfSyncPools) {
+		if incoming.OutOfSyncPools == nil {
+			dst.OutOfSyncPools = nil
+		} else {
+			merged := map[string]bool{}
+			for k, v := range incoming.OutOfSyncPools {
+				merged[k] = v
+			}
+			dst.OutOfSyncPools = merged
+		}
+	}
+	if !mapsEqual(incoming.Labels, base.Labels) {
+		dst.Labels = mergeStringMap(dst.Labels, base.Labels, incoming.Labels)
 	}
 	if !stringsEqual(incoming.Joins, base.Joins) {
 		dst.Joins = append([]string(nil), incoming.Joins...)

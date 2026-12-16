@@ -121,40 +121,51 @@ func liveOperations(ctx context.Context, opts Options, b *bundle.Bundle) ([]Oper
 	}
 
 	ops := make([]Operation, 0)
+	seenRepoPath := map[string]bool{}
 	for _, logicalPath := range bundle.SortedContentKeys(b.ManagedFiles) {
 		local := b.ManagedFiles[logicalPath]
-		repoPath, relErr := repoPathFor(prefix, b.PartitionName, logicalPath)
-		if relErr != nil {
-			continue
+		repoRel := strings.TrimPrefix(logicalPath, paths.PartitionRoot(b.PartitionName)+"/")
+		if source, ok := b.HCLSourceFiles[logicalPath]; ok && source != "" {
+			repoRel = source
 		}
+		repoPath := prefix + "/" + repoRel
+		needsUpsert := false
 		if !remote[logicalPath] {
-			ops = append(ops, Operation{Kind: workspacepub.OperationUpsert, Path: repoPath})
-			continue
-		}
-		current, readErr := opts.Store.ReadFile(ctx, logicalPath)
-		if readErr != nil {
-			if errors.Is(readErr, os.ErrNotExist) {
-				ops = append(ops, Operation{Kind: workspacepub.OperationUpsert, Path: repoPath})
-				continue
+			needsUpsert = true
+		} else {
+			current, readErr := opts.Store.ReadFile(ctx, logicalPath)
+			if readErr != nil {
+				if errors.Is(readErr, os.ErrNotExist) {
+					needsUpsert = true
+				} else {
+					return nil, readErr
+				}
+			} else if !bytes.Equal(current, local) {
+				needsUpsert = true
 			}
-			return nil, readErr
 		}
-		if !bytes.Equal(current, local) {
+		if needsUpsert && !seenRepoPath[repoPath] {
+			seenRepoPath[repoPath] = true
 			ops = append(ops, Operation{Kind: workspacepub.OperationUpsert, Path: repoPath})
 		}
 	}
-	for _, logicalPath := range remotePaths {
-		if _, ok := b.ManagedFiles[logicalPath]; ok {
-			continue
+	// HCL bundles derive canonical manifests at import time; their source
+	// files are the repository files. Stale canonical store files are pruned
+	// by repoimport ownership, not by deleting generated paths from the repo.
+	if len(b.HCLSourceFiles) == 0 {
+		for _, logicalPath := range remotePaths {
+			if _, ok := b.ManagedFiles[logicalPath]; ok {
+				continue
+			}
+			if !bundle.ManagedPartitionFile(b.PartitionName, logicalPath) {
+				continue
+			}
+			repoPath, relErr := repoPathFor(prefix, b.PartitionName, logicalPath)
+			if relErr != nil {
+				continue
+			}
+			ops = append(ops, Operation{Kind: workspacepub.OperationDelete, Path: repoPath})
 		}
-		if !bundle.ManagedPartitionFile(b.PartitionName, logicalPath) {
-			continue
-		}
-		repoPath, relErr := repoPathFor(prefix, b.PartitionName, logicalPath)
-		if relErr != nil {
-			continue
-		}
-		ops = append(ops, Operation{Kind: workspacepub.OperationDelete, Path: repoPath})
 	}
 	sort.Slice(ops, func(i, j int) bool { return ops[i].Path < ops[j].Path })
 	return ops, nil
@@ -165,6 +176,7 @@ func relPrefix(gitRoot, partitionDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	prefix = filepath.ToSlash(prefix)
 	if prefix == "." || strings.HasPrefix(prefix, "../") {
 		return "", fmt.Errorf("partition directory is outside the repository")
 	}

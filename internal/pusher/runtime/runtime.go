@@ -919,17 +919,21 @@ func (r *Runtime) executeTask(ctx context.Context, t *taskdomain.Task) *taskdoma
 			return fail(validateErr)
 		}
 		input := registry.AssetInput{
-			PartitionName: t.Partition,
-			IntentName:    t.Intent,
-			IntentType:    t.IntentType,
-			PusherName:    t.TargetPusher,
-			Asset:         asset,
-			Assets:        assetIndex,
-			AssetVersions: t.AssetVersions,
-			Outputs:       priorOutputs,
-			Target:        t.Target,
-			Store:         r.Store,
-			WorkerID:      r.WorkerID,
+			PartitionName:   t.Partition,
+			IntentName:      t.Intent,
+			IntentType:      t.IntentType,
+			PusherName:      t.TargetPusher,
+			Asset:           asset,
+			Assets:          assetIndex,
+			AssetVersions:   t.AssetVersions,
+			Outputs:         priorOutputs,
+			Target:          t.Target,
+			Labels:          t.Labels,
+			CapacityPoolSet: t.CapacityPoolSet,
+			CapacityPool:    t.CapacityPool,
+			ReleaseHash:     t.ReleaseHash,
+			Store:           r.Store,
+			WorkerID:        r.WorkerID,
 		}
 		result.Logs = append(result.Logs, logEntry("info", asset.Name, strings.ToLower(string(t.Op))+" "+asset.Type+" asset"))
 		telemetry.EmitInfo(assetCtx, runtimeScope, fmt.Sprintf("%s %s asset %s", strings.ToLower(string(t.Op)), asset.Type, asset.Name))
