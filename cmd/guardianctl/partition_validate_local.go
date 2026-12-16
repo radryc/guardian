@@ -114,10 +114,12 @@ func discoverLocalPartitionDirs(root string) ([]string, error) {
 		return nil, fmt.Errorf("root path is not a directory: %s", root)
 	}
 
-	if _, err := os.Stat(filepath.Join(root, "config.yaml")); err == nil {
+	hasRootManifest, err := hasLocalPartitionManifest(root)
+	if err != nil {
+		return nil, err
+	}
+	if hasRootManifest {
 		return []string{root}, nil
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("stat %s: %w", filepath.Join(root, "config.yaml"), err)
 	}
 
 	entries, err := os.ReadDir(root)
@@ -133,15 +135,32 @@ func discoverLocalPartitionDirs(root string) ([]string, error) {
 			continue
 		}
 		dir := filepath.Join(root, entry.Name())
-		if _, err := os.Stat(filepath.Join(dir, "config.yaml")); err == nil {
+		ok, manifestErr := hasLocalPartitionManifest(dir)
+		if manifestErr != nil {
+			return nil, manifestErr
+		}
+		if ok {
 			partitionDirs = append(partitionDirs, dir)
 		}
 	}
 	sort.Strings(partitionDirs)
 	if len(partitionDirs) == 0 {
-		return nil, fmt.Errorf("no partition directories with config.yaml found under %s", root)
+		return nil, fmt.Errorf("no partition directories with config.yaml, partition.yaml, or partition.hcl found under %s", root)
 	}
 	return partitionDirs, nil
+}
+
+func hasLocalPartitionManifest(dir string) (bool, error) {
+	for _, name := range []string{"config.yaml", "partition.yaml", "partition.hcl"} {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("stat %s: %w", filepath.Join(dir, name), err)
+		}
+	}
+	return false, nil
 }
 
 type yamlParseError struct {
