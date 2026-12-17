@@ -136,7 +136,7 @@ function render(): void {
 
   const rows = records.map((record) => {
     const endpoint = record.endpoint
-      ? `<span class="font-mono text-[11px]" title="${escapeHtml(record.endpoint)}">${escapeHtml(truncate(record.endpoint, 64))}</span>`
+      ? `<span class="font-mono text-[12px]" title="${escapeHtml(record.endpoint)}">${escapeHtml(truncate(record.endpoint, 64))}</span>`
       : `<span class="text-text-muted">—</span>`;
     const listeners = (record.listeners ?? []).length
       ? record.listeners!
@@ -151,10 +151,10 @@ function render(): void {
       ? `<span title="${escapeHtml(record.backends!.map((backend) => backend.target).join(", "))}">${record.backends!.length} target${record.backends!.length === 1 ? "" : "s"}</span>`
       : `<span class="text-text-muted">—</span>`;
     const owner = record.partition
-      ? `<span class="font-mono text-[11px]">${escapeHtml(record.partition)}${record.intent ? ` / ${escapeHtml(record.intent)}` : ""}${record.asset ? ` / ${escapeHtml(record.asset)}` : ""}</span>`
+      ? `<span class="font-mono text-[12px]">${escapeHtml(record.partition)}${record.intent ? ` / ${escapeHtml(record.intent)}` : ""}${record.asset ? ` / ${escapeHtml(record.asset)}` : ""}</span>`
       : `<span class="text-text-muted">lb-edge</span>`;
     const detail = record.detail
-      ? `<div class="text-[11px] text-text-muted mt-0.5">${escapeHtml(truncate(record.detail, 110))}</div>`
+      ? `<div class="text-[12px] text-text-muted mt-0.5">${escapeHtml(truncate(record.detail, 110))}</div>`
       : "";
     const name = record.links?.guardian
       ? `<a href="${escapeHtml(record.links.guardian)}" class="text-text-primary no-underline hover:underline">${escapeHtml(record.name)}</a>`
@@ -163,7 +163,7 @@ function render(): void {
     const port = record.listeners?.[0]?.port ?? 0;
     const drained = record.status.toLowerCase() === "drained" || (record.detail ?? "").toLowerCase().includes("operator-drained");
     const actionCell = record.provider === "lb-edge" && port > 0
-      ? `<button class="btn-ghost text-[11px] px-2 py-0.5" type="button" data-traffic-action="${drained ? "restore" : "drain"}" data-traffic-port="${port}">${drained ? "Restore" : "Drain"}</button>`
+      ? `<button class="btn-ghost text-[12px] px-2 py-0.5" type="button" data-traffic-action="${drained ? "restore" : "drain"}" data-traffic-port="${port}">${drained ? "Restore" : "Drain"}</button>`
       : `<span class="text-text-muted">—</span>`;
     return `<tr>
       <td><span class="s-badge">${escapeHtml(record.provider)}</span></td>

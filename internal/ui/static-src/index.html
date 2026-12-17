@@ -32,26 +32,26 @@
     <label class="sr-only" for="displayProfileSelect">Display profile</label>
     <select
       id="displayProfileSelect"
-      class="px-2 py-1 mr-2 rounded-full text-[11px] font-semibold text-text-secondary bg-bg-elevated border border-border"
+      class="px-2 py-1 mr-2 rounded-full text-[12px] font-semibold text-text-secondary bg-bg-elevated border border-border"
       title="Display labels"
     ></select>
     <span
       id="buildVersionStamp"
-      class="inline-flex items-center gap-1 px-2 py-1 mr-2 rounded-full text-[10px] font-semibold text-text-secondary bg-bg-elevated border border-border"
+      class="inline-flex items-center gap-1 px-2 py-1 mr-2 rounded-full text-[12px] font-semibold text-text-secondary bg-bg-elevated border border-border"
       title="build: local static preview"
     >
       dev
     </span>
-    <span id="syncIndicator" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold text-text-secondary bg-bg-elevated border border-border cursor-pointer select-none" title="Click to change refresh rate">Loading…</span>
-    <a href="/auth/logout" class="inline-flex items-center px-2.5 py-1 ml-2 rounded-full text-[11px] font-semibold text-text-secondary bg-bg-elevated border border-border hover:text-text-primary no-underline" title="Sign out">Sign out</a>
+    <span id="syncIndicator" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-semibold text-text-secondary bg-bg-elevated border border-border cursor-pointer select-none" title="Click to change refresh rate">Loading…</span>
+    <a href="/auth/logout" class="inline-flex items-center px-2.5 py-1 ml-2 rounded-full text-[12px] font-semibold text-text-secondary bg-bg-elevated border border-border hover:text-text-primary no-underline" title="Sign out">Sign out</a>
     <!-- Refresh rate popover -->
     <div id="refreshPopover" class="refresh-popover hidden absolute top-full right-4 mt-1.5 w-52 rounded-lg border border-border bg-bg-elevated shadow-lg p-3 z-50">
       <div class="flex items-center justify-between mb-1.5">
-        <span class="text-[11px] font-semibold text-text-secondary">Auto-refresh</span>
-        <span id="refreshIntervalLabel" class="text-[11px] font-bold text-text-primary tabular-nums">20s</span>
+        <span class="text-[12px] font-semibold text-text-secondary">Auto-refresh</span>
+        <span id="refreshIntervalLabel" class="text-[12px] font-bold text-text-primary tabular-nums">20s</span>
       </div>
       <input type="range" id="refreshSlider" class="refresh-slider w-full" min="1" max="120" value="20" step="1" />
-      <div class="flex justify-between text-[9px] text-text-muted mt-0.5">
+      <div class="flex justify-between text-[12px] text-text-muted mt-0.5">
         <span>1s</span>
         <span>120s</span>
       </div>
@@ -103,17 +103,15 @@
       </button>
 
       <section id="sidebarPartitionSection" class="flex-1 min-h-0 overflow-y-auto px-2.5 pb-4">
-        <div class="px-0.5 mb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-text-muted" data-display-key="partition">Partitions</div>
+        <div class="px-0.5 mb-2 text-[12px] font-bold uppercase tracking-[0.1em] text-text-muted" data-display-key="partition">Partitions</div>
         <div class="flex gap-1.5 mb-2">
-          <input id="partitionSearch" class="search-input flex-1" type="search" placeholder="Search" aria-label="Search partitions" />
-          <button id="createPartitionButton" class="btn-ghost">New</button>
+          <input id="partitionSearch" class="search-input flex-1" type="search" placeholder="Search partitions" aria-label="Search partitions" />
         </div>
         <div id="partitionList" class="grid gap-1 loading-state text-sm text-text-muted">Loading partitions…</div>
       </section>
 
       <section class="shrink-0 border-t border-border px-2.5 py-3">
-        <div class="px-0.5 mb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-text-muted">Actions</div>
-        <button id="refreshButton" class="btn-secondary w-full mt-1.5">Refresh</button>
+        <div class="px-0.5 mb-2 text-[12px] font-bold uppercase tracking-[0.1em] text-text-muted">Actions</div>
         <button id="reconcileButton" class="btn-primary w-full mt-1.5">Reconcile now</button>
       </section>
     </aside>
@@ -122,7 +120,7 @@
     <main id="mainContent" class="ml-[236px] flex-1 min-w-0 bg-bg-base">
       <header class="flex justify-between items-start gap-4 px-6 py-5 pb-4 bg-bg-surface border-b border-border">
         <div>
-          <p id="pageEyebrow" class="text-[10px] font-bold uppercase tracking-[0.1em] text-primary mb-1">Control Center</p>
+          <p id="pageEyebrow" class="text-[12px] font-bold uppercase tracking-[0.1em] text-primary mb-1">Control Center</p>
           <h1 id="pageTitle" class="text-[22px] font-bold tracking-tight text-text-primary mb-1">Control Center</h1>
           <p id="pageSubtitle" class="text-[13px] text-text-secondary">Monitor partitions, inspect topology, and review history.</p>
         </div>
@@ -144,7 +142,7 @@
       <!-- App grid (overview only) -->
       <section id="appGridSection" class="px-6 py-5">
         <div class="flex items-center gap-2.5 mb-3.5 flex-wrap">
-          <span class="text-[11px] font-bold uppercase tracking-[0.09em] text-text-muted flex-1" data-display-key="partition">Partitions</span>
+          <span class="text-[12px] font-bold uppercase tracking-[0.09em] text-text-muted flex-1" data-display-key="partition">Partitions</span>
           <div class="flex gap-1.5">
             <input id="appGridSearch" class="search-input w-44" type="search" placeholder="Filter partitions…" />
             <button id="overviewCreatePartitionButton" class="btn-ghost">New</button>
@@ -157,18 +155,6 @@
       <section id="selectedPartitionHero" class="mx-6 mb-0 rounded-lg border border-border bg-bg-surface p-5">
         <div id="heroContent" class="loading-state text-sm text-text-muted">Select a partition to inspect its current shape.</div>
       </section>
-
-      <!-- Tab bar -->
-      <div class="flex flex-wrap border-b border-border px-6 mt-5 bg-bg-surface sticky top-12 z-10">
-        <button class="tab-button active" data-tab-target="overviewPanel">Overview</button>
-        <button class="tab-button" data-tab-target="topologyPanel">Topology</button>
-        <button class="tab-button" data-tab-target="rolloutsPanel">Rollouts</button>
-        <button class="tab-button" data-tab-target="historyPanel">History</button>
-        <button class="tab-button" data-tab-target="scanPanel" data-open-scope="existing">Scan &amp; Import</button>
-        <button class="tab-button" data-tab-target="unmanagedPanel" data-open-scope="existing">Unmanaged Stacks</button>
-        <button class="tab-button" data-tab-target="registryPanel" data-open-scope="existing">Pushers &amp; Repos</button>
-        <button class="tab-button" data-tab-target="builderPanel" data-open-scope="existing">Build</button>
-      </div>
 
       <!-- ── Overview panel ────────────────────────── -->
       <section id="overviewPanel" class="panel active px-6 py-5 space-y-5">
@@ -202,16 +188,16 @@
         <div class="flex flex-col h-[calc(100vh-10rem)]">
           <div class="flex items-start justify-between gap-4 px-6 py-4 border-b border-border">
             <div>
-              <p class="text-[10px] font-bold uppercase tracking-[0.1em] text-primary mb-1">Deployment graph</p>
+              <p class="text-[12px] font-bold uppercase tracking-[0.1em] text-primary mb-1">Deployment graph</p>
               <h2 class="text-lg font-bold text-text-primary">Topology</h2>
               <p class="text-[13px] text-text-secondary">Inspect intent and asset relationships for the active partition.</p>
             </div>
             <div class="flex flex-col gap-2 items-end">
               <div class="flex items-center gap-1 rounded border border-border bg-bg-elevated p-0.5" role="group" aria-label="Topology zoom controls">
                 <button id="topologyZoomOut" class="zoom-btn" aria-label="Zoom out">−</button>
-                <span id="topologyZoomValue" class="text-[11px] font-semibold text-text-secondary px-2 min-w-[40px] text-center">100%</span>
+                <span id="topologyZoomValue" class="text-[12px] font-semibold text-text-secondary px-2 min-w-[40px] text-center">100%</span>
                 <button id="topologyZoomIn" class="zoom-btn" aria-label="Zoom in">+</button>
-                <button id="topologyResetLayout" class="zoom-btn px-3 text-[11px]" aria-label="Reset layout">Reset</button>
+                <button id="topologyResetLayout" class="zoom-btn px-3 text-[12px]" aria-label="Reset layout">Reset</button>
               </div>
               <div class="flex items-center gap-3 text-[12px] text-text-secondary">
                 <label class="flex items-center gap-1.5 cursor-pointer"><input id="showContainEdges" type="checkbox" checked class="accent-primary" />Containment</label>
@@ -225,18 +211,18 @@
             </div>
           </div>
           <div class="flex flex-1 min-h-0">
-            <div class="flex-1 overflow-auto">
+            <div class="flex-1 overflow-auto" tabindex="0" role="region" aria-label="Topology diagram">
               <div id="topologyCanvas" class="topology-canvas empty-state text-sm text-text-muted p-6">
                 Select a partition to visualize its topology.
               </div>
             </div>
             <aside class="w-72 flex flex-col border-l border-border overflow-y-auto">
               <section class="p-4 border-b border-border">
-                <div class="text-[11px] font-bold uppercase tracking-[0.09em] text-text-muted mb-3">Legend</div>
+                <div class="text-[12px] font-bold uppercase tracking-[0.09em] text-text-muted mb-3">Legend</div>
                 <div id="topologyLegend"></div>
               </section>
               <section class="p-4 flex-1">
-                <div class="text-[11px] font-bold uppercase tracking-[0.09em] text-text-muted mb-3">Node details</div>
+                <div class="text-[12px] font-bold uppercase tracking-[0.09em] text-text-muted mb-3">Node details</div>
                 <div id="topologyDetails" class="empty-state text-sm text-text-muted">
                   Select a node to inspect its status, metadata, and linked details.
                 </div>
@@ -250,13 +236,13 @@
       <section id="rolloutsPanel" class="panel hidden px-6 py-5">
         <div class="flex items-center justify-between gap-3 mb-4">
           <div>
-            <p class="text-[10px] font-bold uppercase tracking-[0.1em] text-primary mb-0.5">Release timeline</p>
+            <p class="text-[12px] font-bold uppercase tracking-[0.1em] text-primary mb-0.5">Release timeline</p>
             <h2 class="text-[18px] font-bold text-text-primary">Rollouts</h2>
             <p class="text-[13px] text-text-secondary mt-0.5">Rollout strategy, configured health queries, live stage progress, and per-intent deployment history.</p>
           </div>
           <div class="flex items-center gap-2 flex-wrap justify-end shrink-0">
             <!-- Inline legend -->
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-secondary px-3 py-2 rounded-lg bg-bg-surface border border-border">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-text-secondary px-3 py-2 rounded-lg bg-bg-surface border border-border">
               <span class="inline-flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-full bg-healthy"></span>Healthy</span>
               <span class="inline-flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-full bg-critical"></span>Failed</span>
               <span class="inline-flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-full bg-warning"></span>Degraded</span>
@@ -382,10 +368,10 @@
             </div>
             <div class="mb-3">
               <div class="flex items-center gap-2 mb-1.5">
-                <span class="text-[11px] font-bold uppercase tracking-[0.09em] text-text-muted">CloudFormation stacks</span>
-                <button id="scanStackAll" type="button" class="btn-ghost text-[11px] px-2 py-0.5">Select all</button>
-                <button id="scanStackNone" type="button" class="btn-ghost text-[11px] px-2 py-0.5">Clear</button>
-                <span id="scanStackCount" class="text-[11px] text-text-muted"></span>
+                <span class="text-[12px] font-bold uppercase tracking-[0.09em] text-text-muted">CloudFormation stacks</span>
+                <button id="scanStackAll" type="button" class="btn-ghost text-[12px] px-2 py-0.5">Select all</button>
+                <button id="scanStackNone" type="button" class="btn-ghost text-[12px] px-2 py-0.5">Clear</button>
+                <span id="scanStackCount" class="text-[12px] text-text-muted"></span>
               </div>
               <div id="scanStackSelect" class="grid gap-1 max-h-56 overflow-y-auto"></div>
             </div>
@@ -434,7 +420,7 @@
             <h2 class="card-title">AWS pusher</h2>
             <p class="muted text-[13px]">Register a pusher's observed read API URL. Guardian pulls observed CloudFormation state from this URL; the pusher never dials Guardian or MonoFS.</p>
           </div>
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <label class="grid gap-1 text-[12px] text-text-secondary">
               <span>Name</span>
               <input id="pusherName" class="search-input" type="text" placeholder="aws-123456789012">
@@ -482,7 +468,7 @@
             <h2 class="card-title">Source repository</h2>
             <p class="muted text-[13px]">Add a Git or MonoFS repository. A pusher and partition bindings are optional: register the source first and bind it when the target is ready. Ingest generates observed intents per CloudFormation stack, filtered by each binding's selector.</p>
           </div>
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <label class="grid gap-1 text-[12px] text-text-secondary">
               <span>Name</span>
               <input id="repoName" class="search-input" type="text" placeholder="strata-aws">
@@ -494,7 +480,7 @@
             <div class="grid gap-1 text-[12px] text-text-secondary md:col-span-3">
               <span data-display-key="partition">Partitions</span>
               <div id="repoPartitionPicker" class="grid gap-1 max-h-56 overflow-y-auto rounded border border-border p-2"></div>
-              <p class="text-[11px] text-text-muted">Optional — bind partitions now or later. One repo can feed many partitions; each binding can set a stack selector and payload path.</p>
+              <p class="text-[12px] text-text-muted">Optional — bind partitions now or later. One repo can feed many partitions; each binding can set a stack selector and payload path.</p>
             </div>
             <label class="grid gap-1 text-[12px] text-text-secondary">
               <span>Source type</span>
@@ -541,7 +527,7 @@
             <div class="mt-3">
               <button id="repoAssignSave" class="btn-primary">Save bindings</button>
             </div>
-            <p class="text-[11px] text-text-muted mt-2">Bindings are optional. The repo source and credentials are not changed here.</p>
+            <p class="text-[12px] text-text-muted mt-2">Bindings are optional. The repo source and credentials are not changed here.</p>
           </div>
         </article>
       </section>

@@ -302,8 +302,8 @@ function renderSetPage(): void {
       <div class="set-app-right">
         <span class="${native ? "assign-ok" : platformSet ? "assign-none" : "assign-ok"}">${native ? "Native ✓" : platformSet ? "Native" : "Assigned ✓"}</span>
         <div class="set-row-actions">
-          <button class="btn-secondary" style="padding:2px 8px;font-size:10px;" data-set-partition="${escapeAttr(name)}">Open →</button>
-          ${set.id === "ungrouped" ? "" : `<button class="btn-ghost" style="padding:2px 8px;font-size:10px;" data-set-remove="${escapeAttr(name)}">Unassign</button>`}
+          <button class="btn-secondary" style="padding:2px 8px;font-size: 12px;" data-set-partition="${escapeAttr(name)}">Open →</button>
+          ${set.id === "ungrouped" ? "" : `<button class="btn-ghost" style="padding:2px 8px;font-size: 12px;" data-set-remove="${escapeAttr(name)}">Unassign</button>`}
         </div>
       </div>
     </div>`;
@@ -311,7 +311,7 @@ function renderSetPage(): void {
   const childCards = children.map((child) => `<button class="subset-card" data-open-set="${escapeAttr(child.id)}">
     <div class="name">${escapeHtml(child.name)}</div>
     <div class="meta">${child.partitionCount ?? child.partitions?.length ?? 0} partitions</div>
-    <div class="foot"><span class="badge">${child.partitions?.length ? "Nested set" : "empty"}</span><span style="margin-left:auto;color:var(--ui-accent);font-size:10px;">Open →</span></div>
+    <div class="foot"><span class="badge">${child.partitions?.length ? "Nested set" : "empty"}</span><span style="margin-left:auto;color:var(--ui-accent);font-size: 12px;">Open →</span></div>
   </button>`).join("");
   const rollupItems = rollupNames.map((name) => ({ name, repo: repoForPartition(name) }));
   const assigned = rollupItems.filter((item) => item.repo).length;
@@ -387,7 +387,7 @@ function renderSetPage(): void {
               <div class="kv-row"><span class="kv-label">Created</span><span class="kv-value">${set.createdAt ? formatDateTime(set.createdAt) : "—"}</span></div>
               <div class="kv-row"><span class="kv-label">Updated</span><span class="kv-value">${set.updatedAt ? formatDateTime(set.updatedAt) : "—"}</span></div>
             </div>
-            <div class="desc" style="margin-top:8px;color:var(--ui-faint);font-size:10.5px;">Delete is disabled while the set contains partitions or subsets.</div>
+            <div class="desc" style="margin-top:8px;color:var(--ui-faint);font-size: 12px;">Delete is disabled while the set contains partitions or subsets.</div>
             ${set.id === "ungrouped" ? "" : `<div style="display:flex;gap:5px;margin-top:8px;">
               <button class="btn-secondary" data-set-action="edit">Move / edit</button>
               <button class="btn-ghost" data-set-action="delete" ${partitions.length || children.length ? "disabled" : ""}>Delete</button>
@@ -580,8 +580,8 @@ function openManageSets(): void {
     return `<div class="set-picker-row">
       <span class="set-manage-name">${escapeHtml(set.name)}</span>
       <span class="pill">${set.partitionCount ?? set.partitions?.length ?? 0} partitions${parent ? ` · ${escapeHtml(parent.name)}` : ""}</span>
-      <button class="btn-secondary" style="padding:2px 7px;font-size:10px;" data-manage-edit="${escapeAttr(set.id)}">Edit</button>
-      <button class="btn-ghost" style="padding:2px 7px;font-size:10px;" data-manage-delete="${escapeAttr(set.id)}">Delete</button>
+      <button class="btn-secondary" style="padding:2px 7px;font-size: 12px;" data-manage-edit="${escapeAttr(set.id)}">Edit</button>
+      <button class="btn-ghost" style="padding:2px 7px;font-size: 12px;" data-manage-delete="${escapeAttr(set.id)}">Delete</button>
     </div>`;
   }).join("");
   openModal(`<div class="set-modal-head"><h2>Manage sets</h2><button class="btn-ghost" data-modal-close>×</button></div>

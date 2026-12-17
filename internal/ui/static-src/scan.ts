@@ -205,7 +205,7 @@ function renderScans(): void {
           <div class="flex items-center gap-2 flex-wrap">
             <span class="text-[13px] font-semibold text-text-primary truncate">${escapeHtml(scan.pusher)}</span>
             <span class="${statusBadge(scan.status)}">${escapeHtml(scan.status ?? "")}</span>
-            <span class="text-[11px] text-text-muted">${escapeHtml(created)}</span>
+            <span class="text-[12px] text-text-muted">${escapeHtml(created)}</span>
           </div>
           <div class="text-[12px] text-text-secondary mt-0.5 truncate">${escapeHtml(regions)} · ${escapeHtml(counts)}</div>
         </div>
@@ -350,7 +350,7 @@ function renderStackSelect(): void {
         <span class="min-w-0 flex-1 flex items-center gap-2">
           <span class="text-[12px] text-text-primary truncate">${escapeHtml(name)}</span>
           ${stack?.region ? `<span class="badge badge-neutral">${escapeHtml(String(stack.region))}</span>` : ""}
-          <span class="text-[11px] text-text-muted shrink-0">${importable} importable</span>
+          <span class="text-[12px] text-text-muted shrink-0">${importable} importable</span>
           ${managed ? `<span class="badge badge-healthy ml-auto">managed</span>` : ""}
         </span>
       </label>`;
@@ -376,7 +376,7 @@ function renderManagedList(): void {
     return;
   }
   container.innerHTML = `
-    <div class="text-[11px] font-bold uppercase tracking-[0.09em] text-text-muted mb-1.5">Already managed (${entries.length})</div>
+    <div class="text-[12px] font-bold uppercase tracking-[0.09em] text-text-muted mb-1.5">Already managed (${entries.length})</div>
     <div class="grid gap-1">
       ${entries.slice(0, 50).map((entry: any) => `
         <div class="flex items-center gap-2 text-[12px] text-text-secondary px-3 py-1.5 rounded border border-border bg-bg-surface">
@@ -422,7 +422,7 @@ function renderUnmappedList(): void {
     return;
   }
   container.innerHTML = `
-    <div class="text-[11px] font-bold uppercase tracking-[0.09em] text-text-muted mb-1.5">Foreign CloudFormation stacks (${stackReasons.length})</div>
+    <div class="text-[12px] font-bold uppercase tracking-[0.09em] text-text-muted mb-1.5">Foreign CloudFormation stacks (${stackReasons.length})</div>
     <div class="grid gap-1">
       ${stackReasons.slice(0, 25).map((stack: any) => `
         <div class="flex items-center gap-2 text-[12px] text-text-secondary px-3 py-1.5 rounded border border-border bg-bg-surface">
@@ -448,7 +448,7 @@ function renderInventoryList(): void {
     return;
   }
   container.innerHTML = `
-    <div class="text-[11px] font-bold uppercase tracking-[0.09em] text-text-muted mb-1.5">Inventory (not importable)</div>
+    <div class="text-[12px] font-bold uppercase tracking-[0.09em] text-text-muted mb-1.5">Inventory (not importable)</div>
     <div class="grid gap-1.5">
       ${regions.map((region) => {
         const byType = inventory[region] ?? {};
@@ -466,8 +466,8 @@ function renderInventoryList(): void {
                   <details class="rounded border border-border bg-bg-elevated">
                     <summary class="px-2.5 py-1.5 text-[12px] text-text-secondary cursor-pointer select-none">${escapeHtml(typeName)} <span class="text-text-muted">(${resources.length})</span></summary>
                     <div class="px-2.5 pb-2 grid gap-0.5">
-                      ${shown.map((resource) => `<div class="text-[11px] text-text-secondary truncate">${escapeHtml(resource.identifier ?? "")}</div>`).join("")}
-                      ${resources.length > shown.length ? `<div class="text-[11px] text-text-muted">+${resources.length - shown.length} more</div>` : ""}
+                      ${shown.map((resource) => `<div class="text-[12px] text-text-secondary truncate">${escapeHtml(resource.identifier ?? "")}</div>`).join("")}
+                      ${resources.length > shown.length ? `<div class="text-[12px] text-text-muted">+${resources.length - shown.length} more</div>` : ""}
                     </div>
                   </details>`;
               }).join("")}
@@ -486,7 +486,7 @@ function renderErrorsList(): void {
     return;
   }
   container.innerHTML = `
-    <div class="text-[11px] font-bold uppercase tracking-[0.09em] text-text-muted mb-1.5">Scan errors (${errors.length})</div>
+    <div class="text-[12px] font-bold uppercase tracking-[0.09em] text-text-muted mb-1.5">Scan errors (${errors.length})</div>
     <div class="grid gap-1 max-h-52 overflow-y-auto">
       ${errors.slice(0, 100).map((entry) => `
         <div class="text-[12px] text-text-secondary px-3 py-1.5 rounded border border-critical/25 bg-critical/[0.06]">
@@ -571,7 +571,7 @@ function renderBundleResult(): void {
     </div>
     <details class="rounded border border-border bg-bg-surface mb-3">
       <summary class="px-3 py-2 text-[12px] text-text-primary cursor-pointer select-none">Manifest preview (selected: ${selectedCount}/${intents.length})</summary>
-      <pre class="px-3 pb-3 text-[11px] text-text-secondary overflow-x-auto whitespace-pre">${escapeHtml(previewJSON(intents))}</pre>
+      <pre class="px-3 pb-3 text-[12px] text-text-secondary overflow-x-auto whitespace-pre">${escapeHtml(previewJSON(intents))}</pre>
     </details>
     <div class="flex gap-2 flex-wrap">
       <button class="btn-primary" data-scan-save="reconcile" ${selectedCount === 0 ? "disabled" : ""}>Save &amp; reconcile</button>

@@ -155,7 +155,7 @@ function renderPolicy(): void {
     return;
   }
   waivers.innerHTML = `<table class="w-full text-[12px]">
-    <thead><tr class="text-left text-text-muted text-[10px] uppercase tracking-wide">
+    <thead><tr class="text-left text-text-muted text-[12px] uppercase tracking-wide">
       <th class="py-1 pr-3">CVE</th><th class="py-1 pr-3">Expires</th><th class="py-1 pr-3">Approved by</th><th class="py-1">Reason</th>
     </tr></thead>
     <tbody>${list.map((waiver) => `<tr class="border-t border-border">
@@ -195,9 +195,9 @@ function renderAttestation(): void {
       </dl>
       ${decision.reasons?.length ? `<div class="text-[12px] text-warning">${escapeHtml(decision.reasons.join("; "))}</div>` : ""}
       <div>
-        <div class="text-[11px] font-semibold uppercase tracking-wide text-text-muted mb-1">Vulnerabilities (${vulns.length})</div>
-        ${vulns.length === 0 ? `<p class="muted text-[12px]">No findings recorded.</p>` : `<div class="max-h-48 overflow-y-auto"><table class="w-full text-[11.5px]">
-          <thead><tr class="text-left text-text-muted text-[10px] uppercase tracking-wide">
+        <div class="text-[12px] font-semibold uppercase tracking-wide text-text-muted mb-1">Vulnerabilities (${vulns.length})</div>
+        ${vulns.length === 0 ? `<p class="muted text-[12px]">No findings recorded.</p>` : `<div class="max-h-48 overflow-y-auto"><table class="w-full text-[12px]">
+          <thead><tr class="text-left text-text-muted text-[12px] uppercase tracking-wide">
             <th class="py-1 pr-2">CVE</th><th class="py-1 pr-2">Severity</th><th class="py-1 pr-2">Package</th><th class="py-1">Fixed</th>
           </tr></thead>
           <tbody>${vulns.map((vuln) => `<tr class="border-t border-border">

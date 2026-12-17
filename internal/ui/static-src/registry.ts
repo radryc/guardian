@@ -106,7 +106,10 @@ export function renderRegistryPanel(options: TargetPartitionOptions = {}): void 
   const panel = document.getElementById("registryPanel");
   if (!panel || panel.classList.contains("hidden")) return;
   if (!loaded) {
-    loadRegistry().catch(onError);
+    loadRegistry().catch((error) => {
+      renderRegistryError(error);
+      onError(error);
+    });
   } else {
     renderPushers();
     renderRepos();
@@ -169,7 +172,7 @@ function renderBindingPicker(id: string, bindings: Map<string, BindingDraft>): v
         <label class="flex items-center gap-2 cursor-pointer">
           <input type="checkbox" data-binding-check="${escapeAttr(name)}" ${checked ? "checked" : ""} class="accent-primary" />
           <span class="text-[12px] text-text-primary truncate flex-1">${escapeHtml(name)}</span>
-          ${checked ? "" : `<span class="text-[11px] text-text-muted">not assigned</span>`}
+          ${checked ? "" : `<span class="text-[12px] text-text-muted">not assigned</span>`}
         </label>
         ${checked ? `
         <div class="grid grid-cols-2 gap-2 mt-2 pl-6">
@@ -199,6 +202,16 @@ async function loadRegistry(): Promise<void> {
   updateSourceFields();
 }
 
+function renderRegistryError(error: unknown): void {
+  const message = error instanceof Error ? error.message : "request failed";
+  const copy = `Could not load registry data: ${message}`;
+  for (const id of ["pusherList", "repoList"]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.innerHTML = `<p class="text-[13px] text-critical">${escapeHtml(copy)}</p>`;
+  }
+}
+
 function renderPushers(): void {
   const container = document.getElementById("pusherList");
   if (!container) return;
@@ -212,7 +225,7 @@ function renderPushers(): void {
       <div class="flex items-center justify-between gap-3 border border-border rounded px-3 py-2">
         <div class="min-w-0">
           <div class="text-sm text-text-primary font-semibold">${escapeHtml(pusher.name)}</div>
-          <div class="text-[12px] text-text-secondary truncate">${escapeHtml(pusher.observedApiUrl)}${pusher.account ? ` · account ${escapeHtml(pusher.account)}` : ""}${pusher.region ? ` · ${escapeHtml(pusher.region)}` : ""}</div>
+          <div class="text-[12px] text-text-secondary truncate">${escapeHtml(pusher.observedApiUrl || "Observed API URL not configured")}${pusher.account ? ` · account ${escapeHtml(pusher.account)}` : ""}${pusher.region ? ` · ${escapeHtml(pusher.region)}` : ""}</div>
         </div>
         <button class="btn-ghost text-[12px]" data-pusher-delete="${escapeAttr(pusher.name)}">Remove</button>
       </div>`,

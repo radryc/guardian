@@ -170,11 +170,26 @@ function initMobileSidebar(): void {
 }
 
 // ── Ask Strata drawer ────────────────────────────────
-function agentBaseUrl(): string {
-  const configured = (window as unknown as { STRATA_AGENT_URL?: string }).STRATA_AGENT_URL;
+function defaultAgentBaseUrl(): string {
   const host = window.location.hostname || "localhost";
   const proto = window.location.protocol === "https:" ? "https:" : "http:";
-  return (configured || `${proto}//${host}:9191`).replace(/\/$/, "");
+  const isLoopback =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]";
+  const isIP = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":");
+  if (!isLoopback && !isIP) {
+    const dot = host.indexOf(".");
+    if (dot > 0) return `${proto}//agent.${host.slice(dot + 1)}`;
+  }
+  const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `${proto}//${urlHost}:9191`;
+}
+
+function agentBaseUrl(): string {
+  const configured = (window as unknown as { STRATA_AGENT_URL?: string }).STRATA_AGENT_URL;
+  return (configured || defaultAgentBaseUrl()).replace(/\/$/, "");
 }
 
 function askStrataUrl(): string {
@@ -536,6 +551,13 @@ async function refreshOverview(loadSelected = true): Promise<void> {
   const current = state.selectedPartition;
   const names = (state.overview?.partitions ?? []).map((p: any) => p.name as string);
 
+  const partitionViews = ["topologyPanel", "rolloutsPanel", "historyPanel"];
+  if (!current && names.length > 0 && partitionViews.includes(state.activePanel)) {
+    await selectPartition(names[0], false);
+    setSync("Updated just now");
+    return;
+  }
+
   if (current && names.includes(current) && loadSelected) {
     await selectPartition(current, false);
   } else if (!names.length) {
@@ -677,6 +699,15 @@ function activatePanel(panelId: string, scope?: PanelScope): void {
   if (panelId === "scanPanel" || panelId === "unmanagedPanel") {
     renderScanPanel({ targetPartition, resetTarget });
     renderUnmanagedPanel({ targetPartition, resetTarget });
+  }
+  if (
+    ["topologyPanel", "rolloutsPanel", "historyPanel"].includes(panelId) &&
+    !state.selectedPartition
+  ) {
+    const first = (state.overview?.partitions ?? [])[0]?.name as string | undefined;
+    if (first) {
+      void selectPartition(first, false).catch(handleError);
+    }
   }
   if (panelId === "registryPanel") {
     renderRegistryPanel({ targetPartition, resetTarget });
@@ -1126,6 +1157,15 @@ function renderCompilerDiagnostic(detail: any): string {
 }
 
 // ── Render: partition detail ──────────────────────────
+function setOverviewPlaceholders(intentsText: string, servicesText: string): void {
+  for (const [id, text] of [["intentCards", intentsText], ["serviceHealthCards", servicesText]] as const) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.className = "empty-state text-sm text-text-muted";
+    el.textContent = text;
+  }
+}
+
 function renderPartitionDetail(): void {
   const detail = state.detail;
   const hero = document.getElementById("heroContent");
@@ -1144,6 +1184,14 @@ function renderPartitionDetail(): void {
       : "Select a partition to inspect its current shape.";
     renderGlobalAttention();
     setDetailCardsVisible(false);
+    setOverviewPlaceholders(
+      state.selectedPartition
+        ? "Loading intents…"
+        : "Select a partition to inspect intent blueprints.",
+      state.selectedPartition
+        ? "Loading services…"
+        : "Select a partition to inspect service health.",
+    );
     renderPageChrome();
     return;
   }
@@ -1234,7 +1282,7 @@ function renderAssignments(): void {
       <div class="assignment-repo">
         <div class="assignment-repo-head">
           <strong>${escapeHtml(repo.name ?? "repository")}</strong>
-          ${source ? `<a class="btn-secondary" style="padding:2px 8px;font-size:10px;" href="${escapeAttr(source)}" target="_blank" rel="noreferrer">Open repo ↗</a>` : ""}
+          ${source ? `<a class="btn-secondary" style="padding:2px 8px;font-size: 12px;" href="${escapeAttr(source)}" target="_blank" rel="noreferrer">Open repo ↗</a>` : ""}
         </div>
         <div class="assignment-meta">branch ${escapeHtml(branch)} · commit ${escapeHtml(commit)} · last ingest ${escapeHtml(synced)}</div>
         ${selector ? `<div class="assignment-meta">binding selector ${escapeHtml(selector)}</div>` : ""}
@@ -1251,7 +1299,7 @@ function renderAssignments(): void {
   }).join("") : `
     <div class="assignment-warning">
       No source is assigned to this partition.
-      <button class="btn-secondary" style="padding:2px 8px;font-size:10px;" data-assignment-action="connections">Bind repo</button>
+      <button class="btn-secondary" style="padding:2px 8px;font-size: 12px;" data-assignment-action="connections">Bind repo</button>
     </div>`;
 
   const pusherHtml = pushers.length ? pushers.map((pusher: any) => {
@@ -1277,7 +1325,7 @@ function renderAssignments(): void {
     <div class="assignment-block">
       <div class="assignment-block-head">
         <span class="assignment-title">Source</span>
-        <span class="right"><button class="btn-secondary" style="padding:2px 8px;font-size:10px;" data-assignment-action="connections">Manage in Connections</button></span>
+        <span class="right"><button class="btn-secondary" style="padding:2px 8px;font-size: 12px;" data-assignment-action="connections">Manage in Connections</button></span>
       </div>
       ${repoHtml}
     </div>

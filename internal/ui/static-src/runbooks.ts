@@ -169,13 +169,13 @@ function renderList(): void {
         class="w-full text-left rounded-md border px-3 py-2 transition ${active ? "border-primary bg-primary/5" : "border-border hover:border-primary/60"}">
         <div class="flex items-center justify-between gap-2">
           <span class="font-semibold text-text-primary text-[13px]">${escapeHtml(rb.name)}</span>
-          <span class="text-[11px] text-text-muted">${rb.steps.length} steps</span>
+          <span class="text-[12px] text-text-muted">${rb.steps.length} steps</span>
         </div>
         <div class="flex items-center gap-1.5 mt-1.5 flex-wrap">
           ${partition}
           <span class="pill">${runs} runs</span>
         </div>
-        ${rb.description ? `<p class="text-[11.5px] text-text-secondary mt-1.5">${escapeHtml(rb.description)}</p>` : ""}
+        ${rb.description ? `<p class="text-[12px] text-text-secondary mt-1.5">${escapeHtml(rb.description)}</p>` : ""}
       </button>`;
   }).join("");
 }
@@ -255,14 +255,14 @@ function renderRuns(): void {
     return `<div class="py-2">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <button type="button" data-runbook-expand="${escapeAttr(run.id)}"
-          class="font-mono text-[11.5px] text-text-secondary hover:text-text-primary" aria-expanded="${expanded}">
+          class="font-mono text-[12px] text-text-secondary hover:text-text-primary" aria-expanded="${expanded}">
           ${expanded ? "▾" : "▸"} ${escapeHtml(run.id)}
         </button>
         <span class="text-text-primary">${escapeHtml(run.runbookId)}</span>
         ${run.partition ? `<span class="pill">${escapeHtml(run.partition)}</span>` : ""}
         ${stateBadge(run.state)}
-        <span class="text-[11.5px] text-text-muted">${escapeHtml(formatDateTime(run.createdAt))}</span>
-        ${run.approvedBy ? `<span class="text-[11.5px] text-text-muted">approved by ${escapeHtml(run.approvedBy)}</span>` : ""}
+        <span class="text-[12px] text-text-muted">${escapeHtml(formatDateTime(run.createdAt))}</span>
+        ${run.approvedBy ? `<span class="text-[12px] text-text-muted">approved by ${escapeHtml(run.approvedBy)}</span>` : ""}
         <span class="ml-auto flex items-center gap-1.5">${approve}${cancel}</span>
       </div>
       ${expanded ? renderStepTimeline(run) : ""}
@@ -273,17 +273,17 @@ function renderRuns(): void {
 function renderStepTimeline(run: Run): string {
   const results = run.results ?? [];
   if (results.length === 0) {
-    return `<p class="text-[11.5px] text-text-muted mt-2 ml-5">No steps have run yet.</p>`;
+    return `<p class="text-[12px] text-text-muted mt-2 ml-5">No steps have run yet.</p>`;
   }
   return `<ol class="mt-2 ml-5 grid gap-1.5">${results.map((result) => `
-    <li class="flex items-start gap-2 text-[11.5px]">
+    <li class="flex items-start gap-2 text-[12px]">
       <span class="mt-1 inline-block w-1.5 h-1.5 rounded-full ${result.state === "succeeded" ? "bg-healthy" : result.state === "failed" ? "bg-critical" : "bg-warning"}"></span>
       <span class="font-mono text-text-secondary min-w-[90px]">${escapeHtml(result.stepId)}</span>
       <span class="text-text-muted">${escapeHtml(result.state)}${result.attempts && result.attempts > 1 ? ` · ${result.attempts} attempts` : ""}</span>
       ${result.output ? `<span class="text-text-secondary">${escapeHtml(result.output)}</span>` : ""}
       ${result.error ? `<span class="text-critical">${escapeHtml(result.error)}</span>` : ""}
     </li>`).join("")}</ol>
-    ${run.parameters && Object.keys(run.parameters).length ? `<div class="mt-2 ml-5 text-[11px] text-text-muted">parameters: ${Object.entries(run.parameters).map(([key, value]) => `${escapeHtml(key)}=${escapeHtml(value)}`).join(" · ")}</div>` : ""}`;
+    ${run.parameters && Object.keys(run.parameters).length ? `<div class="mt-2 ml-5 text-[12px] text-text-muted">parameters: ${Object.entries(run.parameters).map(([key, value]) => `${escapeHtml(key)}=${escapeHtml(value)}`).join(" · ")}</div>` : ""}`;
 }
 
 function stateBadge(state: string): string {
