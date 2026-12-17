@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -9,23 +10,57 @@ import (
 	coreauthz "github.com/radryc/monofs/pkg/authz"
 )
 
-const defaultCSP = "default-src 'self'; " +
+const defaultCSPTemplate = "default-src 'self'; " +
 	"base-uri 'self'; " +
 	"connect-src 'self'; " +
 	"font-src 'self' data:; " +
 	"form-action 'self'; " +
 	"frame-ancestors 'none'; " +
-	"frame-src 'self' http://localhost:9191 http://127.0.0.1:9191 http://*:9191 https://*:9191; " +
+	"frame-src 'self' http://localhost:9191 http://127.0.0.1:9191 http://*:9191 https://*:9191%s; " +
 	"img-src 'self' data:; " +
 	"object-src 'none'; " +
 	"script-src 'self' 'unsafe-inline'; " +
 	"style-src 'self' 'unsafe-inline'"
 
+// siblingAgentHost returns the agent.<domain> host the UI falls back to when
+// no explicit agent URL is configured.
+func siblingAgentHost(hostport string) string {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if host == "" || net.ParseIP(host) != nil {
+		return ""
+	}
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '.' || r == '-' {
+			continue
+		}
+		return ""
+	}
+	dot := strings.IndexByte(host, '.')
+	if dot <= 0 || dot == len(host)-1 {
+		return ""
+	}
+	return "agent." + host[dot+1:]
+}
+
+func cspForHost(hostport string) string {
+	agentFrameSources := ""
+	if agentHost := siblingAgentHost(hostport); agentHost != "" {
+		agentFrameSources = fmt.Sprintf(" http://%s https://%s", agentHost, agentHost)
+	}
+	return fmt.Sprintf(defaultCSPTemplate, agentFrameSources)
+}
+
 // applySecurityHeaders sets a conservative browser baseline for every UI and
 // API response. HSTS is only emitted when TLS is present or explicitly enabled.
 func (s *Server) applySecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", defaultCSP)
+	h.Set("Content-Security-Policy", cspForHost(r.Host))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -35,31 +70,48 @@ func (s *Server) applySecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// checkUIAuth rejects anonymous mutations when authentication is required.
-// Loopback requests may be exempted for local development, but only when the
-// deployment explicitly configures that escape hatch.
+// checkUIAuth rejects anonymous protected UI/API requests when authentication is
+// required. Unlike the historical mutation-only guard this applies to reads as
+// well. Explicitly public or self-authenticating machine endpoints perform their
+// own checks. Loopback requests may be exempted for local development, but only
+// when the deployment explicitly configures that escape hatch and never for the
+// display bundle.
 func (s *Server) checkUIAuth(w http.ResponseWriter, r *http.Request) bool {
-	if s == nil || !s.requireAuthentication || isSafeMethod(r.Method) {
+	if s == nil || !s.requireAuthentication {
 		return true
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/m2m/") || strings.HasPrefix(r.URL.Path, "/api/access/") {
-		// Machine-to-machine endpoints perform their own token checks.
+	if r == nil || !strings.HasPrefix(r.URL.Path, "/api/") {
 		return true
 	}
-	if (strings.HasPrefix(r.URL.Path, "/api/runbooks/") || strings.HasPrefix(r.URL.Path, "/api/supplychain/")) && s.requestHasInternalToken(r) {
+	switch {
+	case r.URL.Path == "/api/me", r.URL.Path == "/api/v1/status/buildinfo":
+		return true
+	case r.URL.Path == "/api/client-config":
+		// Handler enforces loopback or the configured discovery token.
+		return true
+	case strings.HasPrefix(r.URL.Path, "/api/m2m/"), strings.HasPrefix(r.URL.Path, "/api/access/"):
+		// Machine-to-machine endpoints perform their own token/admin checks.
+		return true
+	case r.URL.Path == "/api/display-profiles/bundle":
+		if s.canReadDisplayBundle(r) {
+			return true
+		}
+	case strings.HasPrefix(r.URL.Path, "/api/runbooks"), strings.HasPrefix(r.URL.Path, "/api/supplychain"):
 		// Doctor-oncall dispatches runbooks and pipeline workers post
-		// attestations as trusted machine callers.
-		return true
+		// attestations/reads as trusted machine callers.
+		if s.requestHasInternalToken(r) {
+			return true
+		}
 	}
 	identity, _ := coreauthz.IdentityFromContext(r.Context())
 	if !identity.IsAnonymous() {
 		return true
 	}
-	if s.allowLoopbackAnonymous && requestIsLoopback(r) {
+	if s.allowLoopbackAnonymous && r.URL.Path != "/api/display-profiles/bundle" && requestIsLoopback(r) {
 		return true
 	}
 	w.Header().Set("WWW-Authenticate", "Bearer")
-	writeError(w, http.StatusUnauthorized, errString("authentication is required for UI mutations"))
+	writeError(w, http.StatusUnauthorized, errString("authentication is required"))
 	return false
 }
 

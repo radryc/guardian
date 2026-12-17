@@ -35,6 +35,9 @@ type workloadPayload struct {
 	ServiceAnnotations map[string]string `yaml:"serviceAnnotations,omitempty"`
 	ServiceAccountName string            `yaml:"serviceAccountName,omitempty"`
 	HostUsers          *bool             `yaml:"hostUsers,omitempty"`
+	HostNetwork        *bool             `yaml:"hostNetwork,omitempty"`
+	HostPID            *bool             `yaml:"hostPID,omitempty"`
+	HostIPC            *bool             `yaml:"hostIPC,omitempty"`
 }
 
 func loadVolumePayload(ctx context.Context, in registry.AssetInput) (volumePayload, error) {
@@ -112,5 +115,14 @@ func applyWorkloadPayload(deployment *Deployment, payload workloadPayload) {
 	}
 	if payload.HostUsers != nil {
 		deployment.HostUsers = payload.HostUsers
+	}
+	if payload.HostNetwork != nil {
+		deployment.HostNetwork = *payload.HostNetwork
+	}
+	if payload.HostPID != nil {
+		deployment.HostPID = *payload.HostPID
+	}
+	if payload.HostIPC != nil {
+		deployment.HostIPC = *payload.HostIPC
 	}
 }

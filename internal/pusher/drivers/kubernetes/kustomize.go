@@ -156,6 +156,9 @@ func (d *KustomizeAppDriver) Check(ctx context.Context, in registry.AssetInput) 
 	if _, err := parseManifestObjects(string(rendered)); err != nil {
 		return fmt.Errorf("kustomize rendered invalid manifest: %w", err)
 	}
+	if err := validateManifestHardening(rendered); err != nil {
+		return err
+	}
 	if d.admission != nil {
 		targetNamespace := namespace(in)
 		if strings.TrimSpace(spec.Namespace) != "" {
@@ -183,6 +186,9 @@ func (d *KustomizeAppDriver) Diff(ctx context.Context, in registry.AssetInput) (
 	if err != nil {
 		return taskdomain.DriftReport{}, err
 	}
+	if err := validateManifestHardening(rendered); err != nil {
+		return taskdomain.DriftReport{}, err
+	}
 	hash := hashWithPayload(driverutil.AssetHash(in), string(rendered))
 	if strings.TrimSpace(in.Outputs[in.Asset.Name+".manifestHash"]) != hash {
 		return changedDrift(in.Asset.Name, "kubernetes kustomize manifest differs"), nil
@@ -203,6 +209,9 @@ func (d *KustomizeAppDriver) Apply(ctx context.Context, in registry.AssetInput) 
 	}
 	rendered, err := d.render(ctx, in, spec)
 	if err != nil {
+		return registry.AssetResult{}, err
+	}
+	if err := validateManifestHardening(rendered); err != nil {
 		return registry.AssetResult{}, err
 	}
 	targetNamespace := namespace(in)

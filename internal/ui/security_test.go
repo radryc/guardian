@@ -45,6 +45,18 @@ func TestSecurityHeadersArePresent(t *testing.T) {
 	}
 }
 
+func TestSecurityHeadersAllowSiblingAgentHost(t *testing.T) {
+	srv := newSecurityTestServer(t, Options{})
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.Host = "guardian.strata.local"
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	got := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(got, "http://agent.strata.local") {
+		t.Fatalf("CSP does not allow embedded UI sibling host: %q", got)
+	}
+}
+
 func TestSecurityHeadersHSTSOnlyWhenEnabledOrTLS(t *testing.T) {
 	srv := newSecurityTestServer(t, Options{})
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)

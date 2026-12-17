@@ -533,6 +533,7 @@ func TestComputeDiff_DetectsPortDrift(t *testing.T) {
 }
 
 func TestComputeDiff_DetectsCapabilityDrift(t *testing.T) {
+	t.Setenv("GUARDIAN_ALLOW_UNSAFE_WORKLOADS", "true")
 	assets := []taskdomain.AbstractAsset{{
 		Type: "Compute",
 		Name: "svc",

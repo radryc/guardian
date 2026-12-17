@@ -3,12 +3,18 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/radryc/guardian/internal/compiler/planner"
 	partitiondomain "github.com/radryc/guardian/internal/domain/partition"
 	"github.com/radryc/guardian/internal/paths"
+	"github.com/radryc/guardian/pkg/guardianapi"
 	"gopkg.in/yaml.v3"
 )
 
@@ -39,6 +45,14 @@ type atlasPoolFile struct {
 }
 
 func (r *Reconciler) loadAtlasPoolSets(ctx context.Context, part *partitiondomain.Partition) (map[string]planner.CapacityPoolSet, map[string]bool, map[string]bool, error) {
+	return LoadAtlasPoolSets(ctx, r.store, part)
+}
+
+// LoadAtlasPoolSets resolves the Atlas CapacityPoolSet referenced by a
+// partition's defaults.capacity binding. It prefers the live atlasd API when
+// ATLAS_URL is set and falls back to the Guardian MonoFS mirror, so both the
+// reconciler and read-only UI can compile capacity-bound partitions.
+func LoadAtlasPoolSets(ctx context.Context, store guardianapi.ReadStore, part *partitiondomain.Partition) (map[string]planner.CapacityPoolSet, map[string]bool, map[string]bool, error) {
 	out := map[string]planner.CapacityPoolSet{}
 	unreachablePushers := map[string]bool{}
 	unreachablePools := map[string]bool{}
@@ -51,7 +65,23 @@ func (r *Reconciler) loadAtlasPoolSets(ctx context.Context, part *partitiondomai
 		}
 	}
 	name := strings.TrimSpace(part.Spec.Defaults.Capacity.PoolSet)
-	raw, err := r.store.ReadFile(ctx, paths.AtlasPoolSet(name))
+	loadRaw := func(apiPath, storePath string) ([]byte, error) {
+		if base := strings.TrimSpace(os.Getenv("ATLAS_URL")); base != "" {
+			raw, err := fetchAtlasResource(ctx, base, apiPath)
+			if err == nil {
+				return raw, nil
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				// Fall back to the Guardian store mirror if atlasd is down.
+				if rawStore, storeErr := store.ReadFile(ctx, storePath); storeErr == nil {
+					return rawStore, nil
+				}
+				return nil, err
+			}
+		}
+		return store.ReadFile(ctx, storePath)
+	}
+	raw, err := loadRaw("/v1/poolsets/"+url.PathEscape(name), paths.AtlasPoolSet(name))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, nil, nil
@@ -71,7 +101,7 @@ func (r *Reconciler) loadAtlasPoolSets(ctx context.Context, part *partitiondomai
 		if poolName == "" {
 			continue
 		}
-		rawPool, err := r.store.ReadFile(ctx, paths.AtlasPool(poolName))
+		rawPool, err := loadRaw("/v1/pools/"+url.PathEscape(poolName), paths.AtlasPool(poolName))
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				unreachablePools[poolName] = true
@@ -104,4 +134,34 @@ func (r *Reconciler) loadAtlasPoolSets(ctx context.Context, part *partitiondomai
 	}
 	out[set.Name] = set
 	return out, unreachablePushers, unreachablePools, nil
+}
+
+func fetchAtlasResource(ctx context.Context, base, apiPath string) ([]byte, error) {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
+		return nil, fmt.Errorf("atlas URL is not configured")
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+apiPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token := strings.TrimSpace(os.Getenv("ATLAS_TOKEN")); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, os.ErrNotExist
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("atlas GET %s: HTTP %d: %s", apiPath, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }

@@ -298,3 +298,74 @@ func TestResolveImageRefsWithoutStateIsNoop(t *testing.T) {
 		t.Fatalf("PartitionName = %q", b.PartitionName)
 	}
 }
+
+func TestLoadRejectsPrivilegedComputeByDefault(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "config.yaml"), minimalConfig())
+	writeFile(t, filepath.Join(dir, "intents", "api.yaml"), `apiVersion: guardian/v1alpha1
+kind: Intent
+metadata:
+  name: api
+spec:
+  intentType: standard
+  targetPusher: k8s-main
+  target:
+    cluster: k8s-main
+    namespace: demo
+  assets:
+    - type: Compute
+      name: api
+      properties:
+        image: ghcr.io/example/api:1
+        privileged: true
+`)
+	if _, err := Load(dir, Options{}); err == nil || !strings.Contains(err.Error(), "privileged") {
+		t.Fatalf("Load() error = %v, want privileged rejection", err)
+	}
+	t.Setenv("GUARDIAN_ALLOW_UNSAFE_WORKLOADS", "true")
+	if _, err := Load(dir, Options{}); err != nil {
+		t.Fatalf("Load() with opt-in error = %v", err)
+	}
+}
+
+func TestLoadRejectsUnsafeK8sResourceManifestByDefault(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "config.yaml"), minimalConfig())
+	writeFile(t, filepath.Join(dir, "intents", "raw.yaml"), `apiVersion: guardian/v1alpha1
+kind: Intent
+metadata:
+  name: raw
+spec:
+  intentType: standard
+  targetPusher: k8s-main
+  target:
+    cluster: k8s-main
+    namespace: demo
+  assets:
+    - type: K8sResource
+      name: workload
+      payload:
+        k8s: /partitions/demo/payloads/workload.yaml
+`)
+	writeFile(t, filepath.Join(dir, "payloads", "workload.yaml"), `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bad
+spec:
+  template:
+    spec:
+      hostNetwork: true
+      containers:
+        - name: app
+          image: nginx
+          securityContext:
+            privileged: true
+`)
+	if _, err := Load(dir, Options{}); err == nil || !strings.Contains(err.Error(), "hostNetwork") {
+		t.Fatalf("Load() error = %v, want hostNetwork rejection", err)
+	}
+	t.Setenv("GUARDIAN_ALLOW_UNSAFE_WORKLOADS", "true")
+	if _, err := Load(dir, Options{}); err != nil {
+		t.Fatalf("Load() with opt-in error = %v", err)
+	}
+}

@@ -55,11 +55,11 @@ func partitionPushCommand(store guardianapi.Store, printer *output.Printer) *com
 			return err
 		}
 		if err := guardPartitionWrite(ctx, store, bundle.PartitionName, *breakGlass); err != nil {
-			return err
+			return fmt.Errorf("guard partition write: %w", err)
 		}
 		result, err := pushPartitionBundle(ctx, store, bundle, *removeMissing)
 		if err != nil {
-			return err
+			return fmt.Errorf("push bundle: %w", err)
 		}
 		if *forceReconcile {
 			if err := reconcilePushed(ctx, store, bundle); err != nil {
@@ -75,6 +75,41 @@ func partitionPushCommand(store guardianapi.Store, printer *output.Printer) *com
 // using the partition's image state so templates are preserved on disk.
 func resolveIntentImageRefs(dir string, files []localIntentFile) error {
 	return bundlepkg.ResolveImageRefs(dir, files)
+}
+
+type versionedFileReader interface {
+	ReadFileVersioned(ctx context.Context, logicalPath string) ([]byte, guardianapi.FileVersion, bool, error)
+}
+
+// readLogicalFileVersioned returns content + version from the router's
+// consistent content+version path when supported, falling back to the legacy
+// ReadFile + Stat path for other stores.
+func readLogicalFileVersioned(ctx context.Context, store guardianapi.Store, logicalPath string) ([]byte, string, bool, error) {
+	if reader, ok := store.(versionedFileReader); ok {
+		content, version, found, err := reader.ReadFileVersioned(ctx, logicalPath)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if !found {
+			return nil, "", false, nil
+		}
+		return content, version.VersionID, true, nil
+	}
+	content, err := store.ReadFile(ctx, logicalPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", false, nil
+		}
+		return nil, "", false, err
+	}
+	info, err := store.Stat(ctx, logicalPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return content, "", true, nil
+		}
+		return nil, "", false, err
+	}
+	return content, info.VersionID, true, nil
 }
 
 func pushPartitionBundle(ctx context.Context, store guardianapi.Store, bundle *localPartitionBundle, removeMissing bool) (*partitionPushResult, error) {
@@ -100,7 +135,20 @@ func pushPartitionBundle(ctx context.Context, store guardianapi.Store, bundle *l
 	writes := make([]guardianapi.PathWrite, 0)
 	for _, logicalPath := range bundlepkg.SortedContentKeys(bundle.ManagedFiles) {
 		content := bundle.ManagedFiles[logicalPath]
-		if _, ok := remoteSet[logicalPath]; !ok {
+		// Always check the authoritative versioned read path instead of
+		// assuming a path is absent when the node directory listing misses it:
+		// node ReadDir can lag or omit materialized guardian paths, which made
+		// pushes send ExpectedVersionID="absent" for existing files and fail
+		// with a CAS conflict.
+		currentContent, versionID, exists, err := readLogicalFileVersioned(ctx, store, logicalPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || isBlobUnavailableError(err) {
+				exists = false
+			} else {
+				return nil, err
+			}
+		}
+		if !exists {
 			writes = append(writes, guardianapi.PathWrite{
 				LogicalPath:       logicalPath,
 				Content:           content,
@@ -109,32 +157,21 @@ func pushPartitionBundle(ctx context.Context, store guardianapi.Store, bundle *l
 			writePaths = append(writePaths, logicalPath)
 			continue
 		}
-
-		currentContent, err := store.ReadFile(ctx, logicalPath)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || isBlobUnavailableError(err) {
-				writes = append(writes, guardianapi.PathWrite{
-					LogicalPath:       logicalPath,
-					Content:           content,
-					ExpectedVersionID: "absent",
-				})
-				writePaths = append(writePaths, logicalPath)
-				continue
-			}
-			return nil, err
-		}
 		if bytes.Equal(currentContent, content) {
 			skippedPaths = append(skippedPaths, logicalPath)
 			continue
 		}
-		info, err := store.Stat(ctx, logicalPath)
-		if err != nil {
-			return nil, err
+		if versionID == "" {
+			info, statErr := store.Stat(ctx, logicalPath)
+			if statErr != nil {
+				return nil, statErr
+			}
+			versionID = info.VersionID
 		}
 		writes = append(writes, guardianapi.PathWrite{
 			LogicalPath:       logicalPath,
 			Content:           content,
-			ExpectedVersionID: info.VersionID,
+			ExpectedVersionID: versionID,
 		})
 		writePaths = append(writePaths, logicalPath)
 	}

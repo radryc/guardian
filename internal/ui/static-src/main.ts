@@ -170,11 +170,26 @@ function initMobileSidebar(): void {
 }
 
 // ── Ask Strata drawer ────────────────────────────────
-function agentBaseUrl(): string {
-  const configured = (window as unknown as { STRATA_AGENT_URL?: string }).STRATA_AGENT_URL;
+function defaultAgentBaseUrl(): string {
   const host = window.location.hostname || "localhost";
   const proto = window.location.protocol === "https:" ? "https:" : "http:";
-  return (configured || `${proto}//${host}:9191`).replace(/\/$/, "");
+  const isLoopback =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]";
+  const isIP = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":");
+  if (!isLoopback && !isIP) {
+    const dot = host.indexOf(".");
+    if (dot > 0) return `${proto}//agent.${host.slice(dot + 1)}`;
+  }
+  const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `${proto}//${urlHost}:9191`;
+}
+
+function agentBaseUrl(): string {
+  const configured = (window as unknown as { STRATA_AGENT_URL?: string }).STRATA_AGENT_URL;
+  return (configured || defaultAgentBaseUrl()).replace(/\/$/, "");
 }
 
 function askStrataUrl(): string {
@@ -536,6 +551,13 @@ async function refreshOverview(loadSelected = true): Promise<void> {
   const current = state.selectedPartition;
   const names = (state.overview?.partitions ?? []).map((p: any) => p.name as string);
 
+  const partitionViews = ["topologyPanel", "rolloutsPanel", "historyPanel"];
+  if (!current && names.length > 0 && partitionViews.includes(state.activePanel)) {
+    await selectPartition(names[0], false);
+    setSync("Updated just now");
+    return;
+  }
+
   if (current && names.includes(current) && loadSelected) {
     await selectPartition(current, false);
   } else if (!names.length) {
@@ -677,6 +699,15 @@ function activatePanel(panelId: string, scope?: PanelScope): void {
   if (panelId === "scanPanel" || panelId === "unmanagedPanel") {
     renderScanPanel({ targetPartition, resetTarget });
     renderUnmanagedPanel({ targetPartition, resetTarget });
+  }
+  if (
+    ["topologyPanel", "rolloutsPanel", "historyPanel"].includes(panelId) &&
+    !state.selectedPartition
+  ) {
+    const first = (state.overview?.partitions ?? [])[0]?.name as string | undefined;
+    if (first) {
+      void selectPartition(first, false).catch(handleError);
+    }
   }
   if (panelId === "registryPanel") {
     renderRegistryPanel({ targetPartition, resetTarget });
@@ -1062,6 +1093,7 @@ function renderAppGrid(): void {
       <button class="app-tile ${active ? "active" : ""}" data-partition="${escapeAttr(item.name)}" data-health="${escapeAttr(item.health ?? "neutral")}">
         <div class="app-tile-body">
           <div class="app-tile-name">${escapeHtml(item.name)}</div>
+          ${(item.errors ?? []).length ? `<div class="app-tile-error" title="${escapeAttr((item.errors ?? []).join("\n"))}"><span class="badge badge-failing">Error</span><span>${escapeHtml(item.errors[0])}</span></div>` : ""}
           ${item.originLabel ? `<div class="app-tile-origin"><span class="origin-pill origin-${escapeAttr(item.origin ?? "native")}" title="${escapeAttr(item.originDetail ?? "")}">${escapeHtml(item.originLabel)}</span></div>` : ""}
           ${labels.length ? `<div class="app-tile-labels">${labels.map((l: string) => `<span class="app-tile-label">${escapeHtml(l)}</span>`).join("")}</div>` : ""}
           ${(item.rolloutStrategies ?? []).length ? `<div class="app-tile-rollout">${(item.rolloutStrategies ?? []).map((strategy: string) => rolloutStrategyBadge(strategy)).join("")}</div>` : ""}
@@ -1091,7 +1123,49 @@ function renderAppGrid(): void {
   });
 }
 
+function compilerErrorAction(message: string, hint?: string): string {
+  if (hint && hint.trim()) return hint.trim();
+  const lower = (message || "").toLowerCase();
+  if (lower.includes("capacity poolset") && lower.includes("not found")) {
+    return "Seed or create the referenced Atlas CapacityPoolSet (for the chart: atlas.defaultPoolSet.enabled=true or run seed-atlas-default-poolset.sh), mirror /atlas/v1 to this Guardian store or set ATLAS_URL/ATLAS_TOKEN on guardiand, then reconcile the partition.";
+  }
+  if (lower.includes("has no enabled pool")) {
+    return "Enable at least one Kubernetes CapacityPool in the referenced CapacityPoolSet, or remove defaults.capacity from the partition.";
+  }
+  if (lower.includes("guardian_atlas_pools_enabled")) {
+    return "Set GUARDIAN_ATLAS_POOLS_ENABLED=true on guardiand (the Helm chart sets this when atlas.enabled=true), then restart guardiand.";
+  }
+  if (lower.includes("conflicts with defaults.targetpusher")) {
+    return "Remove defaults.targetPusher from the partition config, or add the atlas.strata.io/allow-capacity-override=true label to opt into a static target.";
+  }
+  if (lower.includes("load atlas capacity pool set")) {
+    return "Check ATLAS_URL/ATLAS_TOKEN and MonoFS connectivity from guardiand to the Atlas state store, then reconcile again.";
+  }
+  return "Review the compiler message below, fix the referenced partition config or intent/payload manifest, then re-push and reconcile the partition.";
+}
+
+function renderCompilerDiagnostic(detail: any): string {
+  const message = String(detail?.compilerError ?? "").trim();
+  if (!message) return "";
+  const action = compilerErrorAction(message, detail?.compilerHint);
+  return `
+    <div class="compiler-diagnostic" role="alert">
+      <div class="compiler-diagnostic-message"><span class="badge badge-failing">Compiler error</span><span class="compiler-diagnostic-text">${escapeHtml(message)}</span></div>
+      <div class="compiler-diagnostic-action"><strong>Action:</strong> ${escapeHtml(action)}</div>
+    </div>
+  `;
+}
+
 // ── Render: partition detail ──────────────────────────
+function setOverviewPlaceholders(intentsText: string, servicesText: string): void {
+  for (const [id, text] of [["intentCards", intentsText], ["serviceHealthCards", servicesText]] as const) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.className = "empty-state text-sm text-text-muted";
+    el.textContent = text;
+  }
+}
+
 function renderPartitionDetail(): void {
   const detail = state.detail;
   const hero = document.getElementById("heroContent");
@@ -1110,6 +1184,14 @@ function renderPartitionDetail(): void {
       : "Select a partition to inspect its current shape.";
     renderGlobalAttention();
     setDetailCardsVisible(false);
+    setOverviewPlaceholders(
+      state.selectedPartition
+        ? "Loading intents…"
+        : "Select a partition to inspect intent blueprints.",
+      state.selectedPartition
+        ? "Loading services…"
+        : "Select a partition to inspect service health.",
+    );
     renderPageChrome();
     return;
   }
@@ -1128,17 +1210,17 @@ function renderPartitionDetail(): void {
           ${partitionLabels.stack ? `<span class="pill">${escapeHtml(partitionLabels.stack)}</span>` : ""}
           <span class="pill">${escapeHtml(detail.partition.manifest.spec?.deletionPolicy ?? "orphan")} deletion</span>
           <span class="pill">${escapeHtml(detail.partition.manifest.spec?.reconciliation?.mode ?? "manual")} reconcile</span>
-          ${detail.compilerError ? `<span class="badge badge-failing">Compiler warning</span>` : ""}
+          ${detail.compilerError ? `<span class="badge badge-failing" title="${escapeAttr(detail.compilerError)}">Compiler error</span>` : ""}
         </div>
         <h2>${escapeHtml(detail.partition.manifest.metadata.name)}</h2>
         <p>${escapeHtml(health.summary ?? "Partition summary unavailable.")}</p>
+        ${renderCompilerDiagnostic(detail)}
         ${health.status === "pending" ? renderProgressingInfo(detail) : ""}
         <div class="pill-row mt-2">
           ${partitionLabels.endpoint ? `<span class="pill">${escapeHtml(partitionLabels.endpoint)}</span>` : ""}
           ${partitionLabels.topology ? `<span class="pill">${escapeHtml(partitionLabels.topology)}</span>` : ""}
           ${partitionLabels.managedBy ? `<span class="pill">${escapeHtml(partitionLabels.managedBy)}</span>` : ""}
           ${(detail.partition.state?.errors ?? []).map((e: string) => `<span class="pill">${escapeHtml(e)}</span>`).join("")}
-          ${detail.compilerError ? `<span class="pill">${escapeHtml(detail.compilerError)}</span>` : ""}
         </div>
       </div>
       ${heroMetric("Healthy", health.healthy ?? 0)}
@@ -1200,7 +1282,7 @@ function renderAssignments(): void {
       <div class="assignment-repo">
         <div class="assignment-repo-head">
           <strong>${escapeHtml(repo.name ?? "repository")}</strong>
-          ${source ? `<a class="btn-secondary" style="padding:2px 8px;font-size:10px;" href="${escapeAttr(source)}" target="_blank" rel="noreferrer">Open repo ↗</a>` : ""}
+          ${source ? `<a class="btn-secondary" style="padding:2px 8px;font-size: 12px;" href="${escapeAttr(source)}" target="_blank" rel="noreferrer">Open repo ↗</a>` : ""}
         </div>
         <div class="assignment-meta">branch ${escapeHtml(branch)} · commit ${escapeHtml(commit)} · last ingest ${escapeHtml(synced)}</div>
         ${selector ? `<div class="assignment-meta">binding selector ${escapeHtml(selector)}</div>` : ""}
@@ -1217,7 +1299,7 @@ function renderAssignments(): void {
   }).join("") : `
     <div class="assignment-warning">
       No source is assigned to this partition.
-      <button class="btn-secondary" style="padding:2px 8px;font-size:10px;" data-assignment-action="connections">Bind repo</button>
+      <button class="btn-secondary" style="padding:2px 8px;font-size: 12px;" data-assignment-action="connections">Bind repo</button>
     </div>`;
 
   const pusherHtml = pushers.length ? pushers.map((pusher: any) => {
@@ -1243,7 +1325,7 @@ function renderAssignments(): void {
     <div class="assignment-block">
       <div class="assignment-block-head">
         <span class="assignment-title">Source</span>
-        <span class="right"><button class="btn-secondary" style="padding:2px 8px;font-size:10px;" data-assignment-action="connections">Manage in Connections</button></span>
+        <span class="right"><button class="btn-secondary" style="padding:2px 8px;font-size: 12px;" data-assignment-action="connections">Manage in Connections</button></span>
       </div>
       ${repoHtml}
     </div>

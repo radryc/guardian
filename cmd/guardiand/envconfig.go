@@ -165,6 +165,18 @@ func parseGuardianPushers(raw string) []config.PusherConfig {
 // guardianAccessInterval parses GUARDIAN_ACCESS_INTERVAL (Go duration). An
 // empty or invalid value returns 0, which makes the access service fall back
 // to its default refresh interval.
+// parseGuardianAdminGroups parses GUARDIAN_ADMIN_GROUPS (comma-separated
+// OIDC group names) that confer platform admin rights in the Guardian UI/API.
+func parseGuardianAdminGroups() []string {
+	var out []string
+	for _, group := range strings.Split(os.Getenv("GUARDIAN_ADMIN_GROUPS"), ",") {
+		if group = strings.TrimSpace(group); group != "" {
+			out = append(out, group)
+		}
+	}
+	return out
+}
+
 func guardianAccessInterval() time.Duration {
 	if raw := strings.TrimSpace(os.Getenv("GUARDIAN_ACCESS_INTERVAL")); raw != "" {
 		if d, err := time.ParseDuration(raw); err == nil && d > 0 {

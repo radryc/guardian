@@ -132,7 +132,9 @@ func TestComputeValidationErrors(t *testing.T) {
 		HostBindMounts: []HostBindMountSpec{{Source: "/host", Target: "/container"}},
 		HealthCheck:    &HealthCheckSpec{Retries: tierAIntPtr(3)},
 	}
-	if err := (computeDefinition{}).Validate(valid, ctx); err != nil {
+	unsafeCtx := ctx
+	unsafeCtx.AllowUnsafeWorkloads = true
+	if err := (computeDefinition{}).Validate(valid, unsafeCtx); err != nil {
 		t.Fatalf("Validate(valid) error = %v", err)
 	}
 }

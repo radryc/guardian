@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	assetdomain "github.com/radryc/guardian/internal/domain/asset"
+	"github.com/radryc/guardian/internal/workloadguard"
 )
 
 type PortSpec struct {
@@ -103,6 +104,9 @@ type ComputeSpec struct {
 	HostBindMounts         []HostBindMountSpec    `json:"hostBindMounts,omitempty" yaml:"hostBindMounts,omitempty"`
 	ExtendedResources      *ExtendedResourcesSpec `json:"extendedResources,omitempty" yaml:"extendedResources,omitempty"`
 	HostUsers              *bool                  `json:"hostUsers,omitempty" yaml:"hostUsers,omitempty"`
+	HostNetwork            bool                   `json:"hostNetwork,omitempty" yaml:"hostNetwork,omitempty"`
+	HostPID                bool                   `json:"hostPID,omitempty" yaml:"hostPID,omitempty"`
+	HostIPC                bool                   `json:"hostIPC,omitempty" yaml:"hostIPC,omitempty"`
 }
 
 type computeDefinition struct{}
@@ -212,6 +216,32 @@ func (computeDefinition) Validate(spec any, ctx ValidationContext) error {
 	if typed.HealthCheck != nil {
 		if err := optionalPositiveInt(typed.HealthCheck.Retries, "healthCheck.retries"); err != nil {
 			return err
+		}
+	}
+	if !ctx.AllowUnsafeWorkloads && !workloadguard.UnsafeWorkloadsAllowed() {
+		if typed.Privileged != nil && *typed.Privileged {
+			return fmt.Errorf("property privileged is disabled by workload hardening policy (set %s=true to allow)", workloadguard.EnvAllowUnsafeWorkloads)
+		}
+		if len(typed.Capabilities) > 0 {
+			return fmt.Errorf("property capabilities is disabled by workload hardening policy (set %s=true to allow)", workloadguard.EnvAllowUnsafeWorkloads)
+		}
+		if len(typed.HostBindMounts) > 0 {
+			return fmt.Errorf("property hostBindMounts is disabled by workload hardening policy (set %s=true to allow)", workloadguard.EnvAllowUnsafeWorkloads)
+		}
+		if len(typed.SecretMounts) > 0 {
+			return fmt.Errorf("property secretMounts is disabled by workload hardening policy (set %s=true to allow)", workloadguard.EnvAllowUnsafeWorkloads)
+		}
+		if typed.HostUsers != nil && *typed.HostUsers {
+			return fmt.Errorf("property hostUsers is disabled by workload hardening policy (set %s=true to allow)", workloadguard.EnvAllowUnsafeWorkloads)
+		}
+		if typed.HostNetwork {
+			return fmt.Errorf("property hostNetwork is disabled by workload hardening policy (set %s=true to allow)", workloadguard.EnvAllowUnsafeWorkloads)
+		}
+		if typed.HostPID {
+			return fmt.Errorf("property hostPID is disabled by workload hardening policy (set %s=true to allow)", workloadguard.EnvAllowUnsafeWorkloads)
+		}
+		if typed.HostIPC {
+			return fmt.Errorf("property hostIPC is disabled by workload hardening policy (set %s=true to allow)", workloadguard.EnvAllowUnsafeWorkloads)
 		}
 	}
 	return nil

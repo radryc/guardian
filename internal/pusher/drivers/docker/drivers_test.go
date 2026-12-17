@@ -388,6 +388,7 @@ func mustJSON(t *testing.T, value any) []byte {
 }
 
 func TestDockerComputePayloadOverridesAndDrift(t *testing.T) {
+	t.Setenv("GUARDIAN_ALLOW_UNSAFE_WORKLOADS", "true")
 	ctx := context.Background()
 	store := memory.New()
 	backend := NewBackend()

@@ -247,6 +247,14 @@ func ApplyObservabilityEnv(env map[string]string, in registry.AssetInput, provid
 		}
 		env["OTEL_EXPORTER_OTLP_PROTOCOL"] = protocol
 	}
+	// The in-cluster collector is reached over plaintext. Without this, OTLP
+	// SDKs that default to TLS (Go/Python gRPC exporters) fail with a TLS
+	// handshake error when the endpoint is a bare host:port or http URL.
+	if endpoint != "" && strings.TrimSpace(env["OTEL_EXPORTER_OTLP_INSECURE"]) == "" {
+		if !strings.HasPrefix(strings.ToLower(endpoint), "https://") {
+			env["OTEL_EXPORTER_OTLP_INSECURE"] = "true"
+		}
+	}
 	// Keep the cross-boundary propagation contract identical for k8s, Docker,
 	// and AWS workloads. Explicit workload values win.
 	if strings.TrimSpace(env["OTEL_PROPAGATORS"]) == "" {

@@ -4,7 +4,7 @@ import "testing"
 
 func TestComputeValidateSecretMounts(t *testing.T) {
 	definition := computeDefinition{}
-	ctx := ValidationContext{AssetTypes: map[string]string{
+	ctx := ValidationContext{AllowUnsafeWorkloads: true, AssetTypes: map[string]string{
 		"tls-cert": "Secret",
 		"tls-key":  "Secret",
 	}}

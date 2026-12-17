@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/radryc/guardian/internal/netguard"
 	"github.com/radryc/guardian/internal/registry"
 	"github.com/radryc/monofs/pkg/display"
 	"gopkg.in/yaml.v3"
@@ -147,6 +148,11 @@ func (c *Config) Validate() error {
 	}
 	if err := rejectCredentialURL("pusher.observedApiUrl", c.Pusher.ObservedAPIURL); err != nil {
 		return err
+	}
+	if strings.TrimSpace(c.Pusher.ObservedAPIURL) != "" {
+		if err := netguard.ValidateURL(c.Pusher.ObservedAPIURL); err != nil {
+			return fmt.Errorf("pusher.observedApiUrl: %w", err)
+		}
 	}
 	if err := rejectCredentialURL("repo.source", c.Repo.Source); err != nil {
 		return err

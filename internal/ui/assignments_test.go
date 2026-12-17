@@ -16,7 +16,7 @@ func TestBuildPartitionAssignments(t *testing.T) {
 	reg := registry.New(store)
 	if err := reg.PutPusher(context.Background(), &registry.Pusher{
 		Name: "aws-444455556666", Account: "444455556666", Region: "us-east-1",
-		ObservedAPIURL: "http://127.0.0.1:19092",
+		ObservedAPIURL: "http://guardian-awsread:19092",
 	}); err != nil {
 		t.Fatalf("PutPusher: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestBuildPartitionAssignmentsTreatsConfiguredQueuePusherAsRegistered(t *tes
 func TestBuildPartitionAssignmentsFallsBackToNative(t *testing.T) {
 	store := memory.New()
 	if err := registry.New(store).PutPusher(context.Background(), &registry.Pusher{
-		Name: "k8s-main", Region: "local", ObservedAPIURL: "http://127.0.0.1:19090",
+		Name: "k8s-main", Region: "local", ObservedAPIURL: "http://guardian-awsread:19090",
 	}); err != nil {
 		t.Fatalf("PutPusher: %v", err)
 	}

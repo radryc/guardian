@@ -134,7 +134,7 @@ packageManager: none
 
 func fakePusherServer(t *testing.T, observedTemplate string, status int) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newPrivateHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if status != http.StatusOK {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"error":"boom"}`))
@@ -378,7 +378,7 @@ packageManager: none
 	seed("/partitions/strata-aws/payloads/aws/src/package.json", `{"name":"app"}`)
 	seed("/partitions/strata-aws/payloads/aws/src/bin/app.ts", `// app`)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newPrivateHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/refresh"):
 			writeFakeJSON(t, w, map[string]any{"stacks": []map[string]any{{
